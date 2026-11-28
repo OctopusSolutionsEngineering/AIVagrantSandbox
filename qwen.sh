@@ -11,24 +11,31 @@ reasoning_effort=
 ollama_host=
 disable_external_access=0
 
+# With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
+# opening an interactive session. Tracked separately from the text so that an empty
+# prompt still counts as having been given.
+prompt=
+have_prompt=0
+
 while [ $# -gt 0 ]; do
   case $1 in
       --disable-external-access)
          disable_external_access=1
          shift
           ;;
-      --context-window-size | --model | --ollama-host | --reasoning-effort)
+      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
         case $1 in
              --model)                 model=$2 ;;
              --context-window-size)         context_window_size=$2 ;;
              --reasoning-effort)      reasoning_effort=$2 ;;
              --ollama-host)           ollama_host=$2 ;;
+             --prompt | -p)           prompt=$2; have_prompt=1 ;;
         esac
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, or --disable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, or --disable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -97,6 +104,14 @@ if [ ! -f Vagrantfile ]; then
 fi
 
 echo "Project Directory: $start_rel_q"
+
+# Everything after --dir is passed by the guest launcher straight through to qwen, so a
+# prompt becomes `qwen -p PROMPT`, its non-interactive mode. Quoted for the same reason as
+# the start directory: the guest shell re-parses the command string.
+agent_args="--dir $start_rel_q"
+if [ "$have_prompt" = 1 ]; then
+  agent_args="$agent_args -p $(printf '%q' "$prompt")"
+fi
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
 # file is the agent's own, so the edit persists for later runs; modelProviders.openai[0]
@@ -187,13 +202,13 @@ for ipt in iptables ip6tables; do
     && \$ipt -I FORWARD -j \$fwdchain \\
     || { echo "qwen.sh: could not install the \$ipt rules in the guest" >&2; exit 1; }
 done
-/usr/local/sbin/qwen-agent --dir $start_rel_q
+/usr/local/sbin/qwen-agent $agent_args
 SCRIPT
 )
   guest_script_b64=$(printf '%s' "$guest_script" | base64 | tr -d '\n')
   launch_cmd="exec sudo bash -c \"\$(echo $guest_script_b64 | base64 -d)\""
 else
-  launch_cmd="exec sudo /usr/local/sbin/qwen-agent --dir $start_rel_q"
+  launch_cmd="exec sudo /usr/local/sbin/qwen-agent $agent_args"
 fi
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's

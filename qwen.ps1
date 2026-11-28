@@ -11,6 +11,10 @@ $contextWindowSize = ''
 $ollamaHost = ''
 $disableExternalAccess = $false
 
+# With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
+# opening an interactive session. $null means no prompt was given; '' is a given, empty one.
+$prompt = $null
+
 $i = 0
 while ($i -lt $args.Count) {
      $arg = [string] $args[$i]
@@ -19,7 +23,7 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
-     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size') {
+     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
              exit 1
@@ -27,11 +31,12 @@ while ($i -lt $args.Count) {
          if ($arg -eq '--model') { $model = [string] $args[$i + 1] }
          elseif ($arg -eq '--reasoning-effort') { $reasoningEffort = [string] $args[$i + 1] }
          elseif ($arg -eq '--context-window-size') { $contextWindowSize = [string] $args[$i + 1] }
+         elseif ($arg -eq '--prompt' -or $arg -eq '-p') { $prompt = [string] $args[$i + 1] }
          else { $ollamaHost = [string] $args[$i + 1] }
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, or --disable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, or --disable-external-access)")
          exit 1
      }
 }
@@ -102,7 +107,10 @@ else {
 # re-parses, so it has to survive that second round of word splitting intact.
 # Single quotes stop the guest shell from touching the contents; an embedded single
 # quote is closed, escaped literally, and reopened.
-$startRelQ = "'" + $startRel.Replace("'", "'\'\'") + "'"
+function ConvertTo-ShellQuoted([string] $Value) {
+    return "'" + $Value.Replace("'", "'\''") + "'"
+}
+$startRelQ = ConvertTo-ShellQuoted $startRel
 
 # `vagrant ssh` only finds the box from the directory holding the Vagrantfile, which is
 # the directory holding this script. Taken from $PSScriptRoot rather than written out, so
@@ -119,6 +127,14 @@ catch {
 }
 
 Write-Host "Project Directory: $startRelQ"
+
+# Everything after --dir is passed by the guest launcher straight through to qwen, so a
+# prompt becomes `qwen -p PROMPT`, its non-interactive mode. Quoted for the same reason as
+# the start directory: the guest shell re-parses the command string.
+$agentArgs = "--dir $startRelQ"
+if ($null -ne $prompt) {
+    $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
+}
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
 # file is the agent's own, so the edit persists for later runs; modelProviders.openai[0]
@@ -190,14 +206,14 @@ for ipt in iptables ip6tables; do
     && `$ipt -I FORWARD -j `$fwdchain \
     || { echo "qwen.ps1: could not install the `$ipt rules in the guest" >&2; exit 1; }
 done
-/usr/local/sbin/qwen-agent --dir $startRelQ
+/usr/local/sbin/qwen-agent $agentArgs
 "@
     $guestScript = $guestScript.Replace("`r`n", "`n")
     $guestScriptB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($guestScript))
     $launchCmd = "exec sudo bash -c `"`$(echo $guestScriptB64 | base64 -d)`""
 }
 else {
-    $launchCmd = "exec sudo /usr/local/sbin/qwen-agent --dir $startRelQ"
+    $launchCmd = "exec sudo /usr/local/sbin/qwen-agent $agentArgs"
 }
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
