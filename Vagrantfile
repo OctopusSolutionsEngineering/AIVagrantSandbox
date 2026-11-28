@@ -301,7 +301,10 @@ Vagrant.configure("2") do |config|
     "qwen-agent" => agent_launcher(
       name: "qwen-agent",
       command: "#{AGENT_HOME}/.local/bin/qwen",
-      fixed_env: { "QWEN_TELEMETRY_ENABLED" => "false" },
+      fixed_env: {
+        "QWEN_TELEMETRY_ENABLED" => "false",
+        "QWEN_CODE_SUPPRESS_YOLO_WARNING" => "1",
+      },
       optional_credentials: optional_credential_pairs,
     ),
   }
