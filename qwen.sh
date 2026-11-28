@@ -17,10 +17,18 @@ disable_external_access=0
 prompt=
 have_prompt=0
 
+# With --stream as well, the output of a --prompt run is shown as it is generated rather
+# than all at once when qwen finishes. See where launch_cmd is built below.
+stream=0
+
 while [ $# -gt 0 ]; do
   case $1 in
       --disable-external-access)
          disable_external_access=1
+         shift
+          ;;
+      --stream)
+         stream=1
          shift
           ;;
       --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p)
@@ -35,11 +43,16 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, or --disable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --stream, or --disable-external-access)" >&2
         exit 1
           ;;
   esac
 done
+
+if [ "$stream" = 1 ] && [ "$have_prompt" = 0 ]; then
+  echo "qwen.sh: --stream only applies to a non-interactive run, so it needs --prompt" >&2
+  exit 1
+fi
 
 # Validate reasoning effort against the allowed values.
 if [ -n "$reasoning_effort" ]; then
@@ -111,6 +124,9 @@ echo "Project Directory: $start_rel_q"
 agent_args="--dir $start_rel_q"
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"
+fi
+if [ "$stream" = 1 ]; then
+  agent_args="$agent_args --output-format stream-json --include-partial-messages"
 fi
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
@@ -209,6 +225,32 @@ SCRIPT
   launch_cmd="exec sudo bash -c \"\$(echo $guest_script_b64 | base64 -d)\""
 else
   launch_cmd="exec sudo /usr/local/sbin/qwen-agent $agent_args"
+fi
+
+# In text mode qwen holds all of its output back until the run is over, so --stream has it
+# emit stream-json instead — one JSON event per line, with the text in small pieces as the
+# model produces it — and turns that back into readable output with jq. jq runs in the guest
+# (the provisioner installs it there) rather than on the host, which means one fewer host
+# dependency, and there it reads qwen's stdout from a plain pipe, before ssh's -t has merged
+# stderr into the same stream and turned the line endings into \r\n.
+#
+# The filter prints the main agent's text as it arrives, a line for each tool call, and the
+# error a failed run ends with. -R plus fromjson? skips any line that is not JSON rather
+# than stopping at it; --unbuffered flushes after every event; pipefail makes the exit
+# status qwen's rather than jq's. It is shipped base64-encoded, like the firewall script.
+if [ "$stream" = 1 ]; then
+  stream_filter='fromjson? |
+if .type == "stream_event" and .parent_tool_use_id == null then
+  if .event.type == "content_block_delta" and .event.delta.type == "text_delta" then .event.delta.text
+  elif .event.type == "message_stop" then "\n"
+  else empty end
+elif .type == "assistant" then
+  .message.content[]? | select(.type == "tool_use") | "[tool] \(.name) \(.input | tostring | .[0:200])\n"
+elif .type == "result" and .is_error then
+  "[error] \(.error.message)\n"
+else empty end'
+  stream_filter_b64=$(printf '%s' "$stream_filter" | base64 | tr -d '\n')
+  launch_cmd="set -o pipefail; ${launch_cmd#exec } | jq -Rrj --unbuffered \"\$(echo $stream_filter_b64 | base64 -d)\""
 fi
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's

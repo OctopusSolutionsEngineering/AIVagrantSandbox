@@ -15,11 +15,20 @@ $disableExternalAccess = $false
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.
 $prompt = $null
 
+# With --stream as well, the output of a --prompt run is shown as it is generated rather
+# than all at once when qwen finishes. See where $launchCmd is built below.
+$stream = $false
+
 $i = 0
 while ($i -lt $args.Count) {
      $arg = [string] $args[$i]
      if ($arg -eq '--disable-external-access') {
          $disableExternalAccess = $true
+         $i += 1
+         continue
+     }
+     if ($arg -eq '--stream') {
+         $stream = $true
          $i += 1
          continue
      }
@@ -36,9 +45,14 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, or --disable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --stream, or --disable-external-access)")
          exit 1
      }
+}
+
+if ($stream -and $null -eq $prompt) {
+    [Console]::Error.WriteLine('qwen.ps1: --stream only applies to a non-interactive run, so it needs --prompt')
+    exit 1
 }
 
 # Validate reasoning effort against the allowed values.
@@ -135,6 +149,9 @@ $agentArgs = "--dir $startRelQ"
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
 }
+if ($stream) {
+    $agentArgs += ' --output-format stream-json --include-partial-messages'
+}
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
 # file is the agent's own, so the edit persists for later runs; modelProviders.openai[0]
@@ -214,6 +231,30 @@ done
 }
 else {
     $launchCmd = "exec sudo /usr/local/sbin/qwen-agent $agentArgs"
+}
+
+# In text mode qwen holds all of its output back until the run is over, so --stream has it
+# emit stream-json instead and turns that back into readable output with jq, which runs in
+# the guest so that the host needs no jq of its own. The filter prints the main agent's text
+# as it arrives, a line for each tool call, and the error a failed run ends with. See
+# qwen.sh for the details; the filter must stay the same in both scripts.
+if ($stream) {
+    # Single-quoted so that PowerShell leaves jq's syntax alone.
+    $streamFilter = @'
+fromjson? |
+if .type == "stream_event" and .parent_tool_use_id == null then
+  if .event.type == "content_block_delta" and .event.delta.type == "text_delta" then .event.delta.text
+  elif .event.type == "message_stop" then "\n"
+  else empty end
+elif .type == "assistant" then
+  .message.content[]? | select(.type == "tool_use") | "[tool] \(.name) \(.input | tostring | .[0:200])\n"
+elif .type == "result" and .is_error then
+  "[error] \(.error.message)\n"
+else empty end
+'@
+    $streamFilter = $streamFilter.Replace("`r`n", "`n")
+    $streamFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($streamFilter))
+    $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '') | jq -Rrj --unbuffered `"`$(echo $streamFilterB64 | base64 -d)`""
 }
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
