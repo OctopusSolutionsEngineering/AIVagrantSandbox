@@ -1,5 +1,16 @@
 require "shellwords"
 
+# vagrant-libvirt 0.12.2 still passes fog-libvirt a libvirt_ip_command option that
+# fog-libvirt 0.13+ dropped, so fog prints "[fog][WARNING] Unrecognized arguments:
+# libvirt_ip_command" on every command. The option is simply ignored, so the warning is
+# noise. This silences fog's warning channel, which mutes any other fog warning too. The
+# rescue covers hosts without vagrant-libvirt (and so without fog), such as Hyper-V ones.
+begin
+  require "fog/core"
+  Fog::Logger[:warning] = nil
+rescue LoadError
+end
+
 AGENT_USER        = "claude"
 AGENT_UID         = 1001
 AGENT_HOME        = "/home/#{AGENT_USER}"
