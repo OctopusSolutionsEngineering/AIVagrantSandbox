@@ -19,6 +19,10 @@ $prompt = $null
 # than all at once when qwen finishes. See where $launchCmd is built below.
 $stream = $false
 
+# With --token-usage as well, the token counts of a --stream run are saved to
+# tokenusage.json in the directory this script was called from.
+$tokenUsage = $false
+
 $i = 0
 while ($i -lt $args.Count) {
      $arg = [string] $args[$i]
@@ -29,6 +33,11 @@ while ($i -lt $args.Count) {
      }
      if ($arg -eq '--stream') {
          $stream = $true
+         $i += 1
+         continue
+     }
+     if ($arg -eq '--token-usage') {
+         $tokenUsage = $true
          $i += 1
          continue
      }
@@ -45,13 +54,18 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --stream, or --disable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --stream, --token-usage, or --disable-external-access)")
          exit 1
      }
 }
 
 if ($stream -and $null -eq $prompt) {
     [Console]::Error.WriteLine('qwen.ps1: --stream only applies to a non-interactive run, so it needs --prompt')
+    exit 1
+}
+
+if ($tokenUsage -and -not $stream) {
+    [Console]::Error.WriteLine('qwen.ps1: --token-usage reads the token counts from the event stream, so it needs --stream')
     exit 1
 }
 
@@ -254,7 +268,14 @@ else empty end
 '@
     $streamFilter = $streamFilter.Replace("`r`n", "`n")
     $streamFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($streamFilter))
-    $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '') | jq -Rrj --unbuffered `"`$(echo $streamFilterB64 | base64 -d)`""
+    # With --token-usage, tee keeps a copy of the raw events in the guest, out of the agent
+    # account's reach, to be read back after the session. See qwen.sh.
+    $teePart = ''
+    if ($tokenUsage) {
+        $rawEvents = "/home/vagrant/qwen-events-$([guid]::NewGuid().ToString('N')).jsonl"
+        $teePart = " | tee $rawEvents"
+    }
+    $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '')$teePart | jq -Rrj --unbuffered `"`$(echo $streamFilterB64 | base64 -d)`""
 }
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
@@ -272,4 +293,21 @@ vagrant ssh -c $launchCmd -- -t `
   -R 10001:127.0.0.1:10001 `
   -R 10002:127.0.0.1:10002 `
   -R 8080:127.0.0.1:8080
-exit $LASTEXITCODE
+$status = $LASTEXITCODE
+
+# The run ends with a "result" event, the only one with a top-level usage object. A second
+# connection pulls it out of the copy tee kept and deletes the copy. See qwen.sh.
+if ($tokenUsage) {
+    $usageFile = Join-Path $startDir 'tokenusage.json'
+    $usage = (vagrant ssh --no-tty -c "jq -nR '[inputs | fromjson? | .usage? // empty] | last // empty' $rawEvents; rm -f $rawEvents") -join "`n"
+    if ($usage.Trim() -ne '') {
+        # Written without a byte-order mark, which Windows PowerShell's UTF8 encoding adds.
+        [IO.File]::WriteAllText($usageFile, "$usage`n", (New-Object Text.UTF8Encoding $false))
+        [Console]::Error.WriteLine("Token usage saved to $usageFile")
+    }
+    else {
+        [Console]::Error.WriteLine("qwen.ps1: the run reported no token usage, so $usageFile was not written")
+    }
+}
+
+exit $status

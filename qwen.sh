@@ -21,6 +21,10 @@ have_prompt=0
 # than all at once when qwen finishes. See where launch_cmd is built below.
 stream=0
 
+# With --token-usage as well, the token counts of a --stream run are saved to
+# tokenusage.json in the directory this script was called from.
+token_usage=0
+
 while [ $# -gt 0 ]; do
   case $1 in
       --disable-external-access)
@@ -29,6 +33,10 @@ while [ $# -gt 0 ]; do
           ;;
       --stream)
          stream=1
+         shift
+          ;;
+      --token-usage)
+         token_usage=1
          shift
           ;;
       --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p)
@@ -43,7 +51,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --stream, or --disable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --stream, --token-usage, or --disable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -51,6 +59,11 @@ done
 
 if [ "$stream" = 1 ] && [ "$have_prompt" = 0 ]; then
   echo "qwen.sh: --stream only applies to a non-interactive run, so it needs --prompt" >&2
+  exit 1
+fi
+
+if [ "$token_usage" = 1 ] && [ "$stream" = 0 ]; then
+  echo "qwen.sh: --token-usage reads the token counts from the event stream, so it needs --stream" >&2
   exit 1
 fi
 
@@ -250,7 +263,17 @@ elif .type == "result" and .is_error then
   "[error] \(.error.message)\n"
 else empty end'
   stream_filter_b64=$(printf '%s' "$stream_filter" | base64 | tr -d '\n')
-  launch_cmd="set -o pipefail; ${launch_cmd#exec } | jq -Rrj --unbuffered \"\$(echo $stream_filter_b64 | base64 -d)\""
+  # With --token-usage, tee keeps a copy of the raw events in the guest as they pass, to be
+  # read back once the session is over (see the end of this script). tee writes each line
+  # on as soon as it reads it, so the display streams just the same. /home/vagrant is mode
+  # 700, so the copy is out of the agent account's reach; the name is unique per run so
+  # that two sessions at once do not share a file.
+  tee_part=
+  if [ "$token_usage" = 1 ]; then
+    raw_events=/home/vagrant/qwen-events-$$-$RANDOM.jsonl
+    tee_part=" | tee $raw_events"
+  fi
+  launch_cmd="set -o pipefail; ${launch_cmd#exec }$tee_part | jq -Rrj --unbuffered \"\$(echo $stream_filter_b64 | base64 -d)\""
 fi
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
@@ -268,3 +291,21 @@ vagrant ssh -c "$launch_cmd" -- -t \
   -R 10001:127.0.0.1:10001 \
   -R 10002:127.0.0.1:10002 \
   -R 8080:127.0.0.1:8080
+status=$?
+
+# The run ends with a "result" event, the only one with a top-level usage object: the
+# session's input, output, cached and total token counts. A second connection pulls it out
+# of the copy tee kept and deletes the copy. --no-tty keeps the output free of the \r\n
+# line endings and merged stderr a terminal would add, since it is going into a file.
+# The filter uses no double quotes, so that neither shell has to escape any.
+if [ "$token_usage" = 1 ]; then
+  usage_file=$start_dir/tokenusage.json
+  usage=$(vagrant ssh --no-tty -c "jq -nR '[inputs | fromjson? | .usage? // empty] | last // empty' $raw_events; rm -f $raw_events")
+  if [ -n "$usage" ]; then
+    printf '%s\n' "$usage" > "$usage_file" && echo "Token usage saved to $usage_file" >&2
+  else
+    echo "qwen.sh: the run reported no token usage, so $usage_file was not written" >&2
+  fi
+fi
+
+exit $status
