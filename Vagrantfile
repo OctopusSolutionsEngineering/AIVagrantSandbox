@@ -890,6 +890,32 @@ PROFILE
     # Qwen Code is optional: a failed download or install should not abort provisioning.
     curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | sudo -u claude bash \
       || echo "WARNING: Qwen Code installation failed; continuing without it" >&2
+
+    # Chromium, from Playwright rather than apt: on Ubuntu 24.04 the chromium-browser
+    # package only installs the snap, and snap confinement gets in the way of files on the
+    # NFS-synced tree. Playwright publishes builds for amd64 and arm64, and they are the
+    # ones agent browser tooling (Playwright MCP and the like) looks for. The system
+    # libraries are installed as root; the browser goes into the agent account's own
+    # ~/.cache/ms-playwright, where Playwright expects to find it. Optional, like Qwen.
+    ( cd #{AGENT_HOME} &&
+      npx -y playwright install-deps chromium &&
+      sudo -u #{AGENT_USER} -H npx -y playwright install chromium ) \\
+      || echo "WARNING: Chromium installation failed; continuing without it" >&2
+
+    # Playwright keeps each build in a versioned directory (chrome-linux64 on amd64,
+    # chrome-linux on arm64), so `chromium` on PATH resolves the newest one at run time
+    # instead of baking in a path that the next `playwright install` would leave behind.
+    cat > /usr/local/bin/chromium <<'WRAPPER'
+#!/bin/sh
+bin=$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -n 1)
+if [ -z "$bin" ]; then
+  echo "chromium: no Playwright Chromium under $HOME/.cache/ms-playwright (install it with: npx playwright install chromium)" >&2
+  exit 1
+fi
+exec "$bin" "$@"
+WRAPPER
+    chown root:root /usr/local/bin/chromium
+    chmod 755 /usr/local/bin/chromium
   SHELL
 
   # PowerShell is installed from the tar.gz binary archive rather than from Microsoft's
@@ -1119,5 +1145,42 @@ PROFILE
     # one, which is what creates it.
     sudo -u #{AGENT_USER} bwrap --ro-bind / / --unshare-net --dev /dev true
     echo "bwrap sandbox: OK (user namespace + loopback)"
+  SHELL
+
+  # Chromium's own sandbox needs unprivileged user namespaces too, which Ubuntu 24.04's
+  # AppArmor restriction refuses to any binary without a profile allowing it, and Chromium
+  # then aborts with "No usable sandbox!". This is the same unconfined-with-userns profile
+  # as bwrap's, attached to the Playwright builds installed for the agent account. That
+  # path is writable by the agent, so anything it puts there gets user namespaces as well,
+  # which bwrap above already gives it.
+  config.vm.provision "apparmor-chromium",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    cat > /etc/apparmor.d/playwright-chromium <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile playwright-chromium #{AGENT_HOME}/.cache/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+  userns,
+
+  include if exists <local/playwright-chromium>
+}
+PROFILE
+    chown root:root /etc/apparmor.d/playwright-chromium
+    chmod 644 /etc/apparmor.d/playwright-chromium
+
+    apparmor_parser -r -W /etc/apparmor.d/playwright-chromium
+
+    # A warning rather than a failure, since Chromium itself is optional.
+    if sudo -u #{AGENT_USER} -H chromium --headless --disable-gpu --dump-dom about:blank >/dev/null 2>&1; then
+      echo "chromium: OK (headless, sandboxed)"
+    else
+      echo "WARNING: chromium did not start headless; run it by hand in the guest to see why" >&2
+    fi
   SHELL
 end
