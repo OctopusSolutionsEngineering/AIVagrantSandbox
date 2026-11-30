@@ -13,8 +13,9 @@ $disableExternalAccess = $false
 
 # Domains the agent may reach through the guest's allowlisting proxy, from each
 # --allow-domain (repeatable; a value may also be a comma-separated list). A domain also
-# allows its subdomains. See agent-session in the Vagrantfile.
-$allowDomains = @()
+# allows its subdomains. See agent-session in the Vagrantfile. octopus.com and
+# octopus.app (Octopus Cloud instances) are allowed by default for Octopus Deploy.
+$allowDomains = @('octopus.com', 'octopus.app')
 
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.

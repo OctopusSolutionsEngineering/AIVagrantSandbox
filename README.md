@@ -161,7 +161,7 @@ Both scripts accept optional override arguments that update the agent's configur
 | `--reasoning-effort VALUE` | enum | Set reasoning effort: `none`, `low`, `medium`, `high`, or `max` |
 | `--context-window-size INTEGER` | integer | Override the context window size |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
-| `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see below) |
+| `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, in addition to the default `octopus.com` and `octopus.app` (see below) |
 | `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy (see below) |
 
 ```bash
