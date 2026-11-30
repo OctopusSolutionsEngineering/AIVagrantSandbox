@@ -301,17 +301,20 @@ $status = $LASTEXITCODE
 
 # The run ends with a "result" event, the only one with a top-level usage object. Its counts
 # are converted to qwen.ps1's form (input_tokens covers all input, cached included, and
-# total_tokens is input plus output). A second connection pulls it out of the copy tee kept
-# and deletes the copy. See claude.sh.
+# total_tokens is input plus output), and its total_cost_usd (claude's own estimate of the
+# session's cost at list price) is kept when present. A second connection pulls it out of
+# the copy tee kept and deletes the copy. See claude.sh.
 if ($tokenUsage) {
     $usageFile = Join-Path $startDir 'tokenusage.json'
     $usageFilter = @'
-[inputs | fromjson? | .usage? // empty] | last // empty
+[inputs | fromjson? | select(.usage? != null)] | last // empty
+| .total_cost_usd as $cost | .usage
 | ((.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)) as $in
 | {input_tokens: $in, output_tokens: (.output_tokens // 0),
    cache_read_input_tokens: (.cache_read_input_tokens // 0),
    cache_creation_input_tokens: (.cache_creation_input_tokens // 0),
    total_tokens: ($in + (.output_tokens // 0))}
+| if $cost != null then . + {total_cost_usd: $cost} else . end
 '@
     $usageFilter = $usageFilter.Replace("`r`n", "`n").TrimEnd("`n")
     $usageFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($usageFilter))
