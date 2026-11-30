@@ -227,12 +227,39 @@ an earlier session's domains are never left reachable. While the rules are in pl
 lease renewal is blocked, and lookups by `root` and `vagrant` through systemd-resolved are
 limited to the allowed domains too.
 
-The rules also cover forwarded traffic. Containers started by the agent's rootless Docker
-(and so kind clusters) run in a nested network namespace, and their traffic can reach the
-guest's FORWARD chain rather than OUTPUT, where the per-account rules above do not apply.
-A second chain, `AGENT_NO_EXTERNAL_FWD`, is attached to FORWARD and rejects everything.
-Nothing the guest needs while external access is off is forwarded, since the `-R`/`-L` ports
-go through sshd over loopback. The chain is installed and removed together with the rest.
+The rules also cover containers. The agent's rootless Docker can't get a network namespace
+of its own in this guest, so its bridges sit in the guest's namespace, and container traffic
+(kind clusters included) is forwarded through the guest rather than leaving through OUTPUT,
+where the per-account rules above apply. Docker and ufw both rewrite the `filter` table's
+FORWARD chain, and Docker moves its own jumps back to the top every time it starts a
+container, so a jump added at launch can't be relied on to run first. The control is an
+nftables table of its own, `inet agent_egress`, hooked on forward at priority -100, which
+the kernel evaluates before the `filter` tables (priority 0) whatever order those are in:
+
+- Accepted: traffic going out to a Docker bridge (`docker0`, or `br-*` for user-defined
+  networks such as kind's). That covers containers talking to each other and the guest
+  reaching published container ports, such as the SQL Server container on 127.0.0.1:1433.
+  The reply direction of connections that were let in is accepted too.
+- Rejected (with an ICMP "administratively prohibited"): everything else, so the internet,
+  the host (192.168.121.1) and any network behind it. Containers' DNS goes with it, since
+  they use the host's resolver directly.
+
+It accepts by outgoing interface, not by address range such as `172.16.0.0/12`. A
+`172.16/12` address that isn't a Docker network (a LAN host behind the host, say) is still
+rejected, and networks created during the session work without being looked up. A
+container's connection to the outside opened before the session started is cut off too,
+because only reply-direction packets are accepted as established.
+
+**Images can't be pulled while external access is off.** Neither dockerd (`docker pull`) nor
+the containerd inside a kind node can reach a registry, so an image a deployment needs has to
+be present already: pull it from a session started with `--enable-external-access`, and load
+it into kind with `kind load docker-image IMAGE`. A pod whose image isn't loaded will sit in
+`ErrImagePull`/`ImagePullBackOff`.
+
+`AGENT_NO_EXTERNAL_FWD`, a chain attached to the `filter` table's FORWARD chain, applies
+the same policy as a second layer for whenever it does come first. Both are installed and
+removed together with the rest, and `nft` (the `nftables` package) is required: without it,
+the session doesn't start.
 
 Because only loopback is allowed, an `--ollama-host` pointing at another machine will be
 unreachable; leave Ollama on the host's localhost and pass `--expose-ollama` instead. Concurrent

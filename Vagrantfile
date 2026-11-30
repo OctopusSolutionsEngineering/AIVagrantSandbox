@@ -1103,10 +1103,10 @@ WRAPPER
 #!/bin/bash
     set -euo pipefail
 
-    if ! [ -x /usr/bin/tinyproxy ] || ! [ -x /usr/sbin/dnsmasq ]; then
+    if ! [ -x /usr/bin/tinyproxy ] || ! [ -x /usr/sbin/dnsmasq ] || ! [ -x /usr/sbin/nft ]; then
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -y
-      apt-get install -y tinyproxy-bin dnsmasq-base iptables iproute2
+      apt-get install -y tinyproxy-bin dnsmasq-base iptables iproute2 nftables
     fi
 
     # A system account of its own, with no shell and no home, so that exempting it from
@@ -1260,6 +1260,28 @@ UNIT
     # allowlist, to empty when no domains were given, so an earlier session's domains are
     # never left reachable through the exempt proxy.
     #
+    # Containers need rules of their own. The agent's rootless Docker cannot get a network
+    # namespace of its own on this box, so its bridges sit in the guest's namespace and
+    # container traffic is forwarded through the guest (FORWARD), never passing OUTPUT,
+    # where the per-account rules live. Docker and ufw both rewrite the filter table's
+    # FORWARD chain, and Docker re-inserts its jumps at the top whenever it starts a
+    # container, so a jump agent-session puts there cannot be relied on to come first.
+    # The control is therefore a separate nftables table, inet agent_egress, hooked on
+    # forward at priority -100, which the kernel runs before the filter tables at
+    # priority 0 whatever order they are in. It accepts what goes out to a Docker bridge
+    # (docker0, or br-* for user-defined networks such as kind's): containers talking to
+    # each other, and the guest reaching published container ports. It also accepts the
+    # reply direction of connections that were let in. Everything else is rejected: the
+    # internet, the host (192.168.121.1), and any LAN behind it. Accepting by interface
+    # rather than by address range means a 172.16/12 address that is not a Docker network
+    # still goes nowhere, and a network created during the session (kind makes its own)
+    # works without being looked up. Container DNS dies with the rest, since containers
+    # ask the host's resolver directly; the DNS redirect below only sees locally made
+    # queries. Pulling images from a registry, by dockerd or by kind's containerd, fails
+    # too: images have to be present already, or loaded with `kind load docker-image`.
+    # The AGENT_NO_EXTERNAL_FWD chain on FORWARD applies the same policy, as a second
+    # layer for when it does come first.
+    #
     # What keeps the session working: established/related traffic is accepted, which
     # covers the replies on the ssh connection carrying the terminal; sshd runs as root;
     # the -R forwards come out of sshd onto the guest's loopback and -L targets are
@@ -1287,6 +1309,7 @@ dns_port=#{AGENT_PROXY_DNS_PORT}
 chain=AGENT_NO_EXTERNAL
 fwdchain=AGENT_NO_EXTERNAL_FWD
 dnschain=AGENT_NO_EXTERNAL_DNS
+nfttable=agent_egress
 
 # At least two labels, so a stray "com" cannot allow a whole top-level domain.
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
@@ -1378,6 +1401,9 @@ cleanup() {
     iptables -t nat -F $dnschain 2>/dev/null || true
     iptables -t nat -X $dnschain 2>/dev/null || true
   fi
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet $nfttable 2>/dev/null || true
+  fi
 }
 
 # Runs one firewall command, and abandons the launch if it fails. The EXIT trap then
@@ -1387,6 +1413,25 @@ rule() {
 }
 
 install_firewall() {
+  command -v nft >/dev/null 2>&1 || { echo "agent-session: nft is not installed" >&2; exit 1; }
+
+  # Forwarded (container) traffic; see the comment above this script. Loaded as one
+  # transaction, so either the whole table goes in or none of it does. Reply-direction
+  # packets are accepted rather than all established ones, so a connection a container
+  # opened to the outside before the rules went in is cut off too: its outbound packets
+  # are original-direction, and go out of no Docker bridge. Applies to IPv4 and IPv6.
+  rule nft -f - <<NFT
+table inet $nfttable {
+  chain forward {
+    type filter hook forward priority -100; policy accept;
+    ct state established,related ct direction reply counter accept
+    oifname "docker0" counter accept
+    oifname "br-*" counter accept
+    counter reject with icmpx type admin-prohibited
+  }
+}
+NFT
+
   for ipt in iptables ip6tables; do
     command -v $ipt >/dev/null 2>&1 || { echo "agent-session: $ipt is not installed" >&2; exit 1; }
     rule $ipt -N $chain
@@ -1403,7 +1448,12 @@ install_firewall() {
     rule $ipt -A $chain -m owner --uid-owner $proxy_user -j ACCEPT
     rule $ipt -A $chain -j REJECT
     rule $ipt -I OUTPUT -j $chain
+    # The same policy as the nftables table, for when this jump is first in FORWARD.
+    # RETURN rather than ACCEPT, so Docker's own rules still get their say.
     rule $ipt -N $fwdchain
+    rule $ipt -A $fwdchain -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN
+    rule $ipt -A $fwdchain -o docker0 -j RETURN
+    rule $ipt -A $fwdchain -o br-+ -j RETURN
     rule $ipt -A $fwdchain -j REJECT
     rule $ipt -I FORWARD -j $fwdchain
   done

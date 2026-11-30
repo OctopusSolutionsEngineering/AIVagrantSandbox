@@ -248,7 +248,10 @@ fi
 #   --disable-external-access   refuses every new outbound connection except over
 #                               loopback, for the length of the session; only root,
 #                               vagrant and the proxy's own account are exempt, and DNS is
-#                               answered by the proxy for the allowed domains alone
+#                               answered by the proxy for the allowed domains alone;
+#                               containers the agent starts (kind included) can reach
+#                               each other and the guest's published ports but nothing
+#                               off the guest, so images cannot be pulled meanwhile
 # The launcher passes --disable-external-access unless it was given
 # --enable-external-access, so external access is off by default.
 # SSH and the -R/-L forwards keep working either way (established traffic, sshd as root,

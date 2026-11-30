@@ -272,7 +272,9 @@ if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or 
 # launcher, and takes them down again afterwards: --allow-domain starts the proxy with
 # those domains allowed and points the agent at it; --disable-external-access refuses
 # every new outbound connection except over loopback, with only root, vagrant and the
-# proxy's own account exempt, and DNS answered for the allowed domains alone. SSH and the
+# proxy's own account exempt, and DNS answered for the allowed domains alone; containers
+# the agent starts can reach each other and the guest's published ports but nothing off
+# the guest, so images cannot be pulled meanwhile. SSH and the
 # -R/-L forwards keep working. The launcher passes --disable-external-access unless it was
 # given --enable-external-access, so external access is off by default. See qwen.sh and
 # the Vagrantfile.
