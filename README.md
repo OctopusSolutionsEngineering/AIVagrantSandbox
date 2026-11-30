@@ -125,13 +125,13 @@ Both accept the same network options as the QWEN scripts:
 | `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`claude -p`), print the result and exit |
 | `--stream` | flag | With `--prompt`, show the output as it is generated |
 | `--token-usage` | flag | With `--stream`, save the run's token counts to `tokenusage.json` in the directory the script was called from |
-| `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy |
+| `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
 
-The allowlist defaults to the endpoints Claude Code itself uses, so with
-`--disable-external-access` it keeps working out of the box:
+External access is disabled by default. The allowlist defaults to the endpoints Claude
+Code itself uses, so it keeps working out of the box:
 
 | Domain | Used for |
 | --- | --- |
@@ -142,7 +142,7 @@ The allowlist defaults to the endpoints Claude Code itself uses, so with
 `--allow-domain` adds to these:
 
 ```bash
-./claude.sh --disable-external-access --allow-domain github.com
+./claude.sh --allow-domain github.com
 ```
 
 # Updating Claude Code
@@ -168,7 +168,7 @@ Both scripts accept optional override arguments that update the agent's configur
 | `--context-window-size INTEGER` | integer | Override the context window size |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, in addition to the default `octopus.com` and `octopus.app` (see below) |
-| `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy (see below) |
+| `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked (see below) |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
 | `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |
@@ -206,12 +206,13 @@ the `agent-proxy` and `agent-proxy-dns` systemd units. The allowlist is in
 `/etc/agent-proxy/allowed-domains`, and the services log to the journal
 (`journalctl -u agent-proxy -u agent-proxy-dns`).
 
-Without `--disable-external-access`, the proxy only applies to tools that honour the proxy
+With `--enable-external-access`, the proxy only applies to tools that honour the proxy
 variables. Anything that ignores them still has the normal network.
 
-### Disabling external access
+### External access is disabled by default
 
-`--disable-external-access` adds guest firewall rules (iptables/ip6tables) that reject all
+Unless `--enable-external-access` is passed, the launch scripts ask `agent-session` (with its
+`--disable-external-access` flag) to add guest firewall rules (iptables/ip6tables) that reject all
 new outbound connections except over the loopback interface, for the length of the session.
 Only `root`, `vagrant` and the proxy's `agent-proxy` account are exempt, so processes run by
 other accounts can't be used to get around it, and the proxy becomes the agent's only way
@@ -220,7 +221,7 @@ because they are loopback traffic in the guest. The rules are removed when the s
 
 DNS that would leave the guest, including systemd-resolved's queries to its upstream servers,
 is redirected to the proxy's DNS forwarder, so only the allowed domains resolve. A session
-with this flag always rewrites the allowlist, to empty if no `--allow-domain` was given, so
+with external access disabled always rewrites the allowlist, to empty if no `--allow-domain` was given, so
 an earlier session's domains are never left reachable. While the rules are in place, DHCP
 lease renewal is blocked, and lookups by `root` and `vagrant` through systemd-resolved are
 limited to the allowed domains too.

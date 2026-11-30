@@ -4,13 +4,14 @@ export VAGRANT_DOTFILE_PATH="${VAGRANT_DOTFILE_PATH:-$HOME/.vagrant-dots/aivagra
 
 # --allow-domain DOMAIN (repeatable; a value may also be a comma-separated list) lets the
 # agent reach that domain and its subdomains through the guest's allowlisting proxy.
-# --disable-external-access refuses every other outbound connection for the session; the
-# agent then needs the Anthropic API among the allowed domains to work at all. Both are
-# handled in the guest by agent-session; see the Vagrantfile. The allowlist starts out as
+# Every other outbound connection is refused for the session by default, so the agent
+# needs the Anthropic API among the allowed domains to work at all; --enable-external-access
+# lifts that and leaves the network open. Both are handled in the guest by agent-session
+# (which takes --disable-external-access); see the Vagrantfile. The allowlist starts out as
 # the domains Claude Code itself needs; --allow-domain adds to it.
 # --expose-azurite forwards the Azurite emulator's ports on the host (10000-10002: blob,
 # queue and table storage) into the guest; they are not forwarded otherwise.
-disable_external_access=0
+enable_external_access=0
 expose_azurite=0
 
 # With --prompt (or -p), Claude Code runs the prompt non-interactively (`claude -p`),
@@ -61,8 +62,8 @@ allow_domains=(anthropic.com platform.claude.com claude.ai octopus.com octopus.a
 
 while [ $# -gt 0 ]; do
   case $1 in
-    --disable-external-access)
-      disable_external_access=1
+    --enable-external-access)
+      enable_external_access=1
       shift
       ;;
     --expose-azurite)
@@ -94,7 +95,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -167,7 +168,7 @@ fi
 echo "Project Directory: $start_rel_q"
 
 session_args=
-if [ "$disable_external_access" = 1 ]; then
+if [ "$enable_external_access" = 0 ]; then
   echo "External network access disabled for the agent (loopback, ssh and the domain proxy only)"
   session_args="$session_args --disable-external-access"
 fi

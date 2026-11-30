@@ -4,13 +4,14 @@ if (-not $env:VAGRANT_DOTFILE_PATH) { $env:VAGRANT_DOTFILE_PATH = Join-Path $HOM
 
 # --allow-domain DOMAIN (repeatable; a value may also be a comma-separated list) lets the
 # agent reach that domain and its subdomains through the guest's allowlisting proxy.
-# --disable-external-access refuses every other outbound connection for the session; the
-# agent then needs the Anthropic API among the allowed domains to work at all. Both are
-# handled in the guest by agent-session; see the Vagrantfile. The allowlist starts out as
+# Every other outbound connection is refused for the session by default, so the agent
+# needs the Anthropic API among the allowed domains to work at all; --enable-external-access
+# lifts that and leaves the network open. Both are handled in the guest by agent-session
+# (which takes --disable-external-access); see the Vagrantfile. The allowlist starts out as
 # the domains Claude Code itself needs; --allow-domain adds to it.
 # --expose-azurite forwards the Azurite emulator's ports on the host (10000-10002: blob,
 # queue and table storage) into the guest; they are not forwarded otherwise.
-$disableExternalAccess = $false
+$enableExternalAccess = $false
 $exposeAzurite = $false
 
 # With --prompt (or -p), Claude Code runs the prompt non-interactively (`claude -p`),
@@ -56,8 +57,8 @@ $allowDomains = @('anthropic.com', 'platform.claude.com', 'claude.ai', 'octopus.
 $i = 0
 while ($i -lt $args.Count) {
     $arg = [string] $args[$i]
-    if ($arg -eq '--disable-external-access') {
-        $disableExternalAccess = $true
+    if ($arg -eq '--enable-external-access') {
+        $enableExternalAccess = $true
         $i += 1
     }
     elseif ($arg -eq '--expose-azurite') {
@@ -97,7 +98,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -191,7 +192,7 @@ catch {
 Write-Host "Project Directory: $startRelQ"
 
 $sessionArgs = ''
-if ($disableExternalAccess) {
+if (-not $enableExternalAccess) {
     Write-Host 'External network access disabled for the agent (loopback, ssh and the domain proxy only)'
     $sessionArgs += ' --disable-external-access'
 }

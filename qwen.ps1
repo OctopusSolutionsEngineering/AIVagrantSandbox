@@ -9,7 +9,7 @@ $model = ''
 $reasoningEffort = ''
 $contextWindowSize = ''
 $ollamaHost = ''
-$disableExternalAccess = $false
+$enableExternalAccess = $false
 
 # Domains the agent may reach through the guest's allowlisting proxy, from each
 # --allow-domain (repeatable; a value may also be a comma-separated list). A domain also
@@ -66,8 +66,8 @@ function Add-ForwardPorts([string] $flag, [string] $value) {
 $i = 0
 while ($i -lt $args.Count) {
      $arg = [string] $args[$i]
-     if ($arg -eq '--disable-external-access') {
-         $disableExternalAccess = $true
+     if ($arg -eq '--enable-external-access') {
+         $enableExternalAccess = $true
          $i += 1
          continue
      }
@@ -119,7 +119,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --disable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -273,9 +273,11 @@ if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or 
 # those domains allowed and points the agent at it; --disable-external-access refuses
 # every new outbound connection except over loopback, with only root, vagrant and the
 # proxy's own account exempt, and DNS answered for the allowed domains alone. SSH and the
-# -R/-L forwards keep working. See qwen.sh and the Vagrantfile.
+# -R/-L forwards keep working. The launcher passes --disable-external-access unless it was
+# given --enable-external-access, so external access is off by default. See qwen.sh and
+# the Vagrantfile.
 $sessionArgs = ''
-if ($disableExternalAccess) {
+if (-not $enableExternalAccess) {
     Write-Host 'External network access disabled for the agent (loopback, ssh and the domain proxy only)'
     $sessionArgs += ' --disable-external-access'
 }

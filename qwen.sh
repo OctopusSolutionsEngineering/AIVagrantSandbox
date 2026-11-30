@@ -9,7 +9,7 @@ model=
 context_window_size=
 reasoning_effort=
 ollama_host=
-disable_external_access=0
+enable_external_access=0
 
 # Domains the agent may reach through the guest's allowlisting proxy, from each
 # --allow-domain (repeatable; a value may also be a comma-separated list). A domain also
@@ -72,8 +72,8 @@ add_forward_ports() {
 
 while [ $# -gt 0 ]; do
   case $1 in
-      --disable-external-access)
-         disable_external_access=1
+      --enable-external-access)
+         enable_external_access=1
          shift
           ;;
       --stream)
@@ -114,7 +114,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --disable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -249,11 +249,13 @@ fi
 #                               loopback, for the length of the session; only root,
 #                               vagrant and the proxy's own account are exempt, and DNS is
 #                               answered by the proxy for the allowed domains alone
+# The launcher passes --disable-external-access unless it was given
+# --enable-external-access, so external access is off by default.
 # SSH and the -R/-L forwards keep working either way (established traffic, sshd as root,
 # loopback). If either cannot be set up, the agent is not started. See the Vagrantfile for
 # the details.
 session_args=
-if [ "$disable_external_access" = 1 ]; then
+if [ "$enable_external_access" = 0 ]; then
   echo "External network access disabled for the agent (loopback, ssh and the domain proxy only)"
   session_args="$session_args --disable-external-access"
 fi
