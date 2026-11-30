@@ -11,6 +11,11 @@ $contextWindowSize = ''
 $ollamaHost = ''
 $disableExternalAccess = $false
 
+# Domains the agent may reach through the guest's allowlisting proxy, from each
+# --allow-domain (repeatable; a value may also be a comma-separated list). A domain also
+# allows its subdomains. See agent-session in the Vagrantfile.
+$allowDomains = @()
+
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.
 $prompt = $null
@@ -41,7 +46,7 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
-     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p') {
+     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--allow-domain') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
              exit 1
@@ -50,11 +55,12 @@ while ($i -lt $args.Count) {
          elseif ($arg -eq '--reasoning-effort') { $reasoningEffort = [string] $args[$i + 1] }
          elseif ($arg -eq '--context-window-size') { $contextWindowSize = [string] $args[$i + 1] }
          elseif ($arg -eq '--prompt' -or $arg -eq '-p') { $prompt = [string] $args[$i + 1] }
+         elseif ($arg -eq '--allow-domain') { $allowDomains += [string] $args[$i + 1] }
          else { $ollamaHost = [string] $args[$i + 1] }
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --stream, --token-usage, or --disable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --stream, --token-usage, or --disable-external-access)")
          exit 1
      }
 }
@@ -200,52 +206,26 @@ if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or 
 # no rebinding to 0.0.0.0 and no firewall hole, and the guest-side address stays the same
 # whatever the provider hands out for the host. Point the agent's baseUrl at
 # http://127.0.0.1:11434/v1.
-# With --disable-external-access, the guest's firewall is told to refuse every new outbound
-# connection except over loopback, for the length of the session. Only root and vagrant are
-# exempt: default-deny rather than an owner-match on claude, so work the agent gets another
-# account to do on its behalf is blocked too. SSH and the
-# -R/-L forwards keep working (established traffic, sshd as root, loopback). See qwen.sh.
+#
+# Everything goes through agent-session, a root-owned wrapper the Vagrantfile installs in
+# the guest, which sets up the session's network restrictions before handing over to the
+# launcher, and takes them down again afterwards: --allow-domain starts the proxy with
+# those domains allowed and points the agent at it; --disable-external-access refuses
+# every new outbound connection except over loopback, with only root, vagrant and the
+# proxy's own account exempt, and DNS answered for the allowed domains alone. SSH and the
+# -R/-L forwards keep working. See qwen.sh and the Vagrantfile.
+$sessionArgs = ''
 if ($disableExternalAccess) {
-    Write-Host 'External network access disabled for the agent (loopback and ssh only)'
-    $guestScript = @"
-chain=AGENT_NO_EXTERNAL
-fwdchain=AGENT_NO_EXTERNAL_FWD
-cleanup() {
-  for ipt in iptables ip6tables; do
-    command -v `$ipt >/dev/null 2>&1 || continue
-    while `$ipt -D OUTPUT -j `$chain 2>/dev/null; do :; done
-    while `$ipt -D FORWARD -j `$fwdchain 2>/dev/null; do :; done
-    `$ipt -F `$chain 2>/dev/null
-    `$ipt -X `$chain 2>/dev/null
-    `$ipt -F `$fwdchain 2>/dev/null
-    `$ipt -X `$fwdchain 2>/dev/null
-  done
+    Write-Host 'External network access disabled for the agent (loopback, ssh and the domain proxy only)'
+    $sessionArgs += ' --disable-external-access'
 }
-cleanup
-trap cleanup EXIT
-for ipt in iptables ip6tables; do
-  command -v `$ipt >/dev/null 2>&1 || { echo "qwen.ps1: `$ipt is not installed in the guest" >&2; exit 1; }
-  `$ipt -N `$chain \
-    && `$ipt -A `$chain -o lo -j ACCEPT \
-    && `$ipt -A `$chain -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT \
-    && `$ipt -A `$chain -m owner --uid-owner 0 -j ACCEPT \
-    && `$ipt -A `$chain -m owner --uid-owner vagrant -j ACCEPT \
-    && `$ipt -A `$chain -j REJECT \
-    && `$ipt -I OUTPUT -j `$chain \
-    && `$ipt -N `$fwdchain \
-    && `$ipt -A `$fwdchain -j REJECT \
-    && `$ipt -I FORWARD -j `$fwdchain \
-    || { echo "qwen.ps1: could not install the `$ipt rules in the guest" >&2; exit 1; }
-done
-/usr/local/sbin/qwen-agent $agentArgs
-"@
-    $guestScript = $guestScript.Replace("`r`n", "`n")
-    $guestScriptB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($guestScript))
-    $launchCmd = "exec sudo bash -c `"`$(echo $guestScriptB64 | base64 -d)`""
+if ($allowDomains.Count -gt 0) {
+    Write-Host "Domains reachable through the proxy: $($allowDomains -join ' ')"
+    foreach ($domain in $allowDomains) {
+        $sessionArgs += ' --allow-domain ' + (ConvertTo-ShellQuoted $domain)
+    }
 }
-else {
-    $launchCmd = "exec sudo /usr/local/sbin/qwen-agent $agentArgs"
-}
+$launchCmd = "exec sudo /usr/local/sbin/agent-session$sessionArgs -- qwen-agent $agentArgs"
 
 # In text mode qwen holds all of its output back until the run is over, so --stream has it
 # emit stream-json instead and turns that back into readable output with jq, which runs in

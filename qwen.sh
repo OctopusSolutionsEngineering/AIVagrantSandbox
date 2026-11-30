@@ -11,6 +11,11 @@ reasoning_effort=
 ollama_host=
 disable_external_access=0
 
+# Domains the agent may reach through the guest's allowlisting proxy, from each
+# --allow-domain (repeatable; a value may also be a comma-separated list). A domain also
+# allows its subdomains. See agent-session in the Vagrantfile.
+allow_domains=()
+
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. Tracked separately from the text so that an empty
 # prompt still counts as having been given.
@@ -39,7 +44,7 @@ while [ $# -gt 0 ]; do
          token_usage=1
          shift
           ;;
-      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p)
+      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --allow-domain)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
         case $1 in
              --model)                 model=$2 ;;
@@ -47,11 +52,12 @@ while [ $# -gt 0 ]; do
              --reasoning-effort)      reasoning_effort=$2 ;;
              --ollama-host)           ollama_host=$2 ;;
              --prompt | -p)           prompt=$2; have_prompt=1 ;;
+             --allow-domain)          allow_domains+=("$2") ;;
         esac
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --stream, --token-usage, or --disable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --stream, --token-usage, or --disable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -175,70 +181,31 @@ fi
 # no rebinding to 0.0.0.0 and no firewall hole, and the guest-side address stays the same
 # whatever the provider hands out for the host. Point the agent's baseUrl at
 # http://127.0.0.1:11434/v1.
-# With --disable-external-access, the guest's firewall is told to refuse every new outbound
-# connection except over the loopback interface, for the length of the session. Only the
-# root and vagrant accounts are exempt, so a new account (or a service the agent can drive)
-# is blocked by default rather than needing to be listed.
 #
-# It is deliberately not an owner-match on the claude account alone: anything the agent can
-# get another account to run on its behalf would walk straight past such a rule.
-# Default-deny closes that, and the same goes for DNS via systemd-resolved.
-#
-# What keeps the session working: established/related traffic is accepted, which covers the
-# replies on the ssh connection carrying this terminal; sshd runs as root; the -R forwards
-# come out of sshd onto the guest's loopback and the -L target is a loopback listener. The
-# claude account has no sudo, so it cannot lift the rule itself. Side effect: DHCP lease
-# renewal (systemd-networkd) is blocked while the session runs.
-#
-# The rules are removed again on the way out, because rules left behind would silently
-# cap the next, ordinary launch. They are also cleared before being added, in case a
-# session that was killed outright left some. Two sessions at once share the rules, so
-# the first to finish lifts them for the other.
-#
-# Failing to install the rules aborts the launch: starting the agent with the network
-# open after being asked to close it is the one outcome this option must not have.
-#
-# The script is shipped base64-encoded so that neither shell has to re-parse it.
+# Everything goes through agent-session, a root-owned wrapper the Vagrantfile installs in
+# the guest, which sets up the session's network restrictions before handing over to the
+# launcher, and takes them down again afterwards:
+#   --allow-domain              starts the proxy with those domains allowed, and points
+#                               the agent at it
+#   --disable-external-access   refuses every new outbound connection except over
+#                               loopback, for the length of the session; only root,
+#                               vagrant and the proxy's own account are exempt, and DNS is
+#                               answered by the proxy for the allowed domains alone
+# SSH and the -R/-L forwards keep working either way (established traffic, sshd as root,
+# loopback). If either cannot be set up, the agent is not started. See the Vagrantfile for
+# the details.
+session_args=
 if [ "$disable_external_access" = 1 ]; then
-  echo "External network access disabled for the agent (loopback and ssh only)"
-  guest_script=$(cat <<SCRIPT
-chain=AGENT_NO_EXTERNAL
-fwdchain=AGENT_NO_EXTERNAL_FWD
-cleanup() {
-  for ipt in iptables ip6tables; do
-    command -v \$ipt >/dev/null 2>&1 || continue
-    while \$ipt -D OUTPUT -j \$chain 2>/dev/null; do :; done
-    while \$ipt -D FORWARD -j \$fwdchain 2>/dev/null; do :; done
-    \$ipt -F \$chain 2>/dev/null
-    \$ipt -X \$chain 2>/dev/null
-    \$ipt -F \$fwdchain 2>/dev/null
-    \$ipt -X \$fwdchain 2>/dev/null
-  done
-}
-cleanup
-trap cleanup EXIT
-for ipt in iptables ip6tables; do
-  command -v \$ipt >/dev/null 2>&1 || { echo "qwen.sh: \$ipt is not installed in the guest" >&2; exit 1; }
-  \$ipt -N \$chain \\
-    && \$ipt -A \$chain -o lo -j ACCEPT \\
-    && \$ipt -A \$chain -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT \\
-    && \$ipt -A \$chain -m owner --uid-owner 0 -j ACCEPT \\
-    && \$ipt -A \$chain -m owner --uid-owner vagrant -j ACCEPT \\
-    && \$ipt -A \$chain -j REJECT \\
-    && \$ipt -I OUTPUT -j \$chain \\
-    && \$ipt -N \$fwdchain \\
-    && \$ipt -A \$fwdchain -j REJECT \\
-    && \$ipt -I FORWARD -j \$fwdchain \\
-    || { echo "qwen.sh: could not install the \$ipt rules in the guest" >&2; exit 1; }
-done
-/usr/local/sbin/qwen-agent $agent_args
-SCRIPT
-)
-  guest_script_b64=$(printf '%s' "$guest_script" | base64 | tr -d '\n')
-  launch_cmd="exec sudo bash -c \"\$(echo $guest_script_b64 | base64 -d)\""
-else
-  launch_cmd="exec sudo /usr/local/sbin/qwen-agent $agent_args"
+  echo "External network access disabled for the agent (loopback, ssh and the domain proxy only)"
+  session_args="$session_args --disable-external-access"
 fi
+if [ "${#allow_domains[@]}" -gt 0 ]; then
+  echo "Domains reachable through the proxy: ${allow_domains[*]}"
+  for domain in "${allow_domains[@]}"; do
+    session_args="$session_args --allow-domain $(printf '%q' "$domain")"
+  done
+fi
+launch_cmd="exec sudo /usr/local/sbin/agent-session$session_args -- qwen-agent $agent_args"
 
 # In text mode qwen holds all of its output back until the run is over, so --stream has it
 # emit stream-json instead — one JSON event per line, with the text in small pieces as the
@@ -250,7 +217,7 @@ fi
 # The filter prints the main agent's text as it arrives, a line for each tool call, and the
 # error a failed run ends with. -R plus fromjson? skips any line that is not JSON rather
 # than stopping at it; --unbuffered flushes after every event; pipefail makes the exit
-# status qwen's rather than jq's. It is shipped base64-encoded, like the firewall script.
+# status qwen's rather than jq's. It is shipped base64-encoded so that neither shell has to re-parse it.
 if [ "$stream" = 1 ]; then
   stream_filter='fromjson? |
 if .type == "stream_event" and .parent_tool_use_id == null then

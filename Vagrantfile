@@ -85,6 +85,17 @@ KIND_VERSION = "v0.33.0"
 # releases. The release publishes all its digests in one cli_checksums.txt. Bump to upgrade.
 ARGOCD_VERSION = "v3.6.3"
 
+# The domain-allowlisting proxy started by agent-session (see the "agent-proxy"
+# provisioner). Its own account is the one thing besides root and vagrant that the
+# --disable-external-access firewall lets out, so it must belong to nothing else. Both
+# listeners are on the guest's loopback only. The DNS port is not 53, which
+# systemd-resolved holds; while the firewall is up, DNS that would leave the guest is
+# redirected to it instead.
+AGENT_PROXY_USER     = "agent-proxy"
+AGENT_PROXY_PORT     = 8888
+AGENT_PROXY_DNS_PORT = 5300
+AGENT_PROXY_URL      = "http://127.0.0.1:#{AGENT_PROXY_PORT}"
+
 # Credentials read from the host environment and pushed into the guest as root-owned
 # files under /etc, one per variable. ANTHROPIC_API_KEY is handled on its own below
 # because it is mandatory — without it there is no agent at all — whereas these are only
@@ -113,7 +124,7 @@ end
 # `optional_credentials` are forwarded when present and passed over when not.
 #
 # `fixed_env` is plain NAME=value settings, not secrets, that are always set for the agent.
-# They go through the same `env` call as the credentials, so they are in place before the
+# They are exported the same way as the credentials, so they are in place before the
 # agent's login shell starts (a profile script that exports the same name would override them).
 def agent_launcher(name:, command:, required_credentials: [], optional_credentials: [], fixed_env: {})
   required = required_credentials.map { |var, file|
@@ -158,20 +169,41 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
     # tree. #{name.sub("-agent", "")}.sh sends the directory it was called from on the host, which is the
     # same tree under a different prefix, so the relative path is all that travels.
     # Optional: without it the agent starts at the root, which is what a bare
-    # `sudo /usr/local/sbin/#{name}` in the guest still does. Anything left on the
-    # command line afterwards is passed through to the agent untouched.
+    # `sudo /usr/local/sbin/#{name}` in the guest still does.
+    #
+    # --use-proxy points the agent at the domain-allowlisting proxy, through the usual
+    # *_proxy variables. agent-session passes it when the session was given domains to
+    # allow. Loopback is exempt, so the forwarded host ports keep working directly.
+    #
+    # Anything left on the command line after these options is passed through to the
+    # agent untouched.
     code_root=#{GUEST_CODE_DIR}
     target=$code_root
     rel=
 
-    if [ "${1:-}" = --dir ]; then
-      if [ "$#" -lt 2 ]; then
-        echo "#{name}: --dir needs a value" >&2
-        exit 2
-      fi
-      rel=$2
-      shift 2
-    fi
+    while [ "$#" -gt 0 ]; do
+      case $1 in
+        --dir)
+          if [ "$#" -lt 2 ]; then
+            echo "#{name}: --dir needs a value" >&2
+            exit 2
+          fi
+          rel=$2
+          shift 2
+          ;;
+        --use-proxy)
+          agent_env+=(
+            http_proxy=#{AGENT_PROXY_URL} HTTP_PROXY=#{AGENT_PROXY_URL}
+            https_proxy=#{AGENT_PROXY_URL} HTTPS_PROXY=#{AGENT_PROXY_URL}
+            no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1
+          )
+          shift
+          ;;
+        *)
+          break
+          ;;
+      esac
+    done
 
     # Validated, but never fatal: a --dir that cannot be honoured should still get you a
     # working agent at the root rather than no agent at all. The one thing worth being
@@ -196,11 +228,36 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
         ;;
     esac
 
+    # The drop to the agent account. The credentials travel in the environment and never
+    # on a command line: arguments are world-readable in /proc/PID/cmdline and ps, and
+    # `sudo -u ... env NAME=value ...` also records the whole command, values included,
+    # in SUDO_COMMAND, which the agent and everything it starts inherit. A process's
+    # environment, by contrast, is readable only by its own account and root. setpriv
+    # rather than sudo because sudo resets the environment, which would leave no way to
+    # pass the values except on its command line.
+    #
+    # So the environment is rebuilt here by hand, as sudo would have: root's own
+    # variables, SUDO_COMMAND among them, are dropped, the terminal and locale settings
+    # are carried over, the account's identity is set, and then the agent's variables.
+    keep=()
+    for var in TERM COLORTERM LANG LANGUAGE LC_ALL LC_CTYPE TZ; do
+      [ -z "${!var+set}" ] || keep+=("$var=${!var}")
+    done
+    while IFS= read -r var; do
+      unset "$var" 2>/dev/null || true
+    done < <(compgen -e)
+    for assignment in "${keep[@]}" \\
+        HOME=#{AGENT_HOME} USER=#{AGENT_USER} LOGNAME=#{AGENT_USER} SHELL=/bin/bash \\
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin \\
+        "${agent_env[@]}"; do
+      export "$assignment"
+    done
+
     # The target is handed to the inner shell as a positional argument rather than
     # spliced into its script. That script is a single-quoted string, so a path pasted
     # into it would be parsed by that shell as code.
-    exec sudo -u #{AGENT_USER} -H env "${agent_env[@]}" \\
-      bash -lc 'cd "$1" || exit 1; shift; exec #{command} "$@"' #{name} "$target" "$@"
+    exec /usr/bin/setpriv --reuid=#{AGENT_USER} --regid=#{AGENT_USER} --init-groups \\
+      /bin/bash -lc 'cd "$1" || exit 1; shift; exec #{command} "$@"' #{name} "$target" "$@"
   LAUNCHER
 end
 
@@ -1008,6 +1065,371 @@ WRAPPER
     ln -sf "$install_dir/pwsh" /usr/local/bin/pwsh
 
     pwsh --version
+  SHELL
+
+  # The domain-allowlisting proxy, and agent-session, the root-owned wrapper every launch
+  # script goes through. Run always, so a change here reaches an existing box on the next
+  # `vagrant provision` or `vagrant reload` (or on its own with
+  # `vagrant provision --provision-with agent-proxy`); the packages are only installed
+  # when missing, so the reruns are quick.
+  #
+  # Two services, both run as AGENT_PROXY_USER and started only by agent-session:
+  #  - agent-proxy: tinyproxy on 127.0.0.1:AGENT_PROXY_PORT. Plain HTTP and CONNECT, to
+  #    any port, but only to a host that is an allowed domain or a subdomain of one. IP
+  #    literals never match, so they are refused.
+  #  - agent-proxy-dns: dnsmasq on 127.0.0.1:AGENT_PROXY_DNS_PORT. Forwards queries for
+  #    the allowed domains to the guest's real upstream servers and answers NXDOMAIN for
+  #    everything else.
+  #
+  # tinyproxy-bin and dnsmasq-base rather than tinyproxy and dnsmasq: the latter two
+  # bring stock services, and stock dnsmasq would fight systemd-resolved for port 53.
+  config.vm.provision "agent-proxy",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    if ! [ -x /usr/bin/tinyproxy ] || ! [ -x /usr/sbin/dnsmasq ]; then
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -y
+      apt-get install -y tinyproxy-bin dnsmasq-base iptables iproute2
+    fi
+
+    # A system account of its own, with no shell and no home, so that exempting it from
+    # the firewall exempts the proxy and nothing else.
+    id -u #{AGENT_PROXY_USER} >/dev/null 2>&1 || useradd --system --user-group \\
+      --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin #{AGENT_PROXY_USER}
+
+    install -d -o root -g root -m 755 /etc/agent-proxy
+
+    cat > /etc/agent-proxy/tinyproxy.conf <<'CONF'
+# Written by the agent-proxy provisioner. The allowlist itself is in
+# /etc/agent-proxy/allowed-domains, which agent-session rewrites at the start of each
+# session; /etc/agent-proxy/filter is generated from it.
+Port #{AGENT_PROXY_PORT}
+Listen 127.0.0.1
+Allow 127.0.0.1
+Timeout 600
+MaxClients 100
+LogLevel Connect
+DisableViaHeader Yes
+Filter "/etc/agent-proxy/filter"
+FilterType ere
+FilterDefaultDeny Yes
+CONF
+
+    # Regenerates the tinyproxy filter and the dnsmasq configuration from the allowlist.
+    # Each domain also allows its subdomains, in both. Run by agent-session, and below,
+    # so that the services have something to start with before the first session.
+    cat > /usr/local/sbin/agent-proxy-config <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+
+dir=/etc/agent-proxy
+list=$dir/allowed-domains
+[ -e "$list" ] || install -o root -g root -m 644 /dev/null "$list"
+
+# The servers systemd-resolved itself forwards to, not its 127.0.0.53 stub, which would
+# loop straight back here while the firewall redirects DNS. Link-local addresses with a
+# zone are skipped, since dnsmasq spells those differently.
+upstreams=$(awk '$1 == "nameserver" && $2 !~ /^127[.]/ && $2 != "::1" && $2 !~ /%/ { print $2 }' \\
+  /run/systemd/resolve/resolv.conf 2>/dev/null || true)
+if [ -z "$upstreams" ] && [ -s "$list" ]; then
+  echo "agent-proxy-config: found no upstream DNS servers in /run/systemd/resolve/resolv.conf;" \\
+       "DNS lookups through the proxy will fail" >&2
+fi
+
+# Written beside the targets and renamed over them, so a service starting meanwhile never
+# reads half a file.
+sed 's/[.]/[.]/g; s/^/(^|[.])/; s/$/$/' "$list" > "$dir/filter.new"
+
+{
+  echo "# Generated by agent-proxy-config from $list. Do not edit."
+  echo "port=#{AGENT_PROXY_DNS_PORT}"
+  echo "listen-address=127.0.0.1"
+  echo "bind-interfaces"
+  echo "no-resolv"
+  echo "no-hosts"
+  echo "no-poll"
+  echo "pid-file="
+  echo "log-facility=-"
+  echo "address=/#/"
+  while read -r domain; do
+    for upstream in $upstreams; do
+      echo "server=/$domain/$upstream"
+    done
+  done < "$list"
+} > "$dir/dnsmasq.conf.new"
+
+# tinyproxy's own resolver configuration, bind-mounted over /etc/resolv.conf in its unit.
+# It goes to the upstream servers directly rather than through systemd-resolved: resolved
+# is not exempt from the firewall, so with external access disabled its queries take a
+# detour through the DNS redirect and dnsmasq, and lookups failed along the way
+# ("Temporary failure in name resolution"). tinyproxy is exempt, and checks its filter
+# before resolving anything, so this lets it resolve only allowed domains all the same.
+# With no upstreams found it falls back to the resolved stub.
+{
+  echo "# Generated by agent-proxy-config for tinyproxy. Do not edit."
+  if [ -n "$upstreams" ]; then
+    for upstream in $upstreams; do
+      echo "nameserver $upstream"
+    done
+  else
+    echo "nameserver 127.0.0.53"
+  fi
+  echo "options timeout:2 attempts:3"
+} > "$dir/resolv.conf.new"
+
+chmod 644 "$dir/filter.new" "$dir/dnsmasq.conf.new" "$dir/resolv.conf.new"
+mv "$dir/filter.new" "$dir/filter"
+mv "$dir/dnsmasq.conf.new" "$dir/dnsmasq.conf"
+mv "$dir/resolv.conf.new" "$dir/resolv.conf"
+SCRIPT
+    chown root:root /usr/local/sbin/agent-proxy-config
+    chmod 755 /usr/local/sbin/agent-proxy-config
+    /usr/local/sbin/agent-proxy-config
+
+    cat > /etc/systemd/system/agent-proxy.service <<'UNIT'
+[Unit]
+Description=Domain-allowlisting HTTP proxy for agent sessions
+After=network.target
+
+[Service]
+User=#{AGENT_PROXY_USER}
+Group=#{AGENT_PROXY_USER}
+ExecStart=/usr/bin/tinyproxy -d -c /etc/agent-proxy/tinyproxy.conf
+# Its own resolver configuration; see agent-proxy-config.
+BindReadOnlyPaths=/etc/agent-proxy/resolv.conf:/etc/resolv.conf
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UNIT
+
+    cat > /etc/systemd/system/agent-proxy-dns.service <<'UNIT'
+[Unit]
+Description=Domain-allowlisting DNS forwarder for agent sessions
+After=network.target
+
+[Service]
+User=#{AGENT_PROXY_USER}
+Group=#{AGENT_PROXY_USER}
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/agent-proxy/dnsmasq.conf
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UNIT
+
+    chmod 644 /etc/systemd/system/agent-proxy.service /etc/systemd/system/agent-proxy-dns.service
+    systemctl daemon-reload
+
+    # Every launch script goes through this, as root, with the agent launcher to run after
+    # `--`. It configures the proxy and the firewall for the session, runs the agent, and
+    # takes the firewall down again afterwards.
+    #
+    # --allow-domain (repeatable, comma-separated values accepted) sets the proxy's
+    # allowlist and has the agent use the proxy. A domain also allows its subdomains.
+    #
+    # --disable-external-access refuses every new outbound connection except over the
+    # loopback interface, for the length of the session. Only root, vagrant and the proxy's
+    # own account are exempt, so a new account (or a service the agent can drive) is
+    # blocked by default rather than needing to be listed. It is deliberately not an
+    # owner-match on the agent account alone: anything the agent can get another account to
+    # run on its behalf would walk straight past such a rule. DNS that would leave the
+    # guest, systemd-resolved's included, is redirected to the proxy's DNS forwarder, so
+    # only the allowed domains resolve. A session with this flag always rewrites the
+    # allowlist, to empty when no domains were given, so an earlier session's domains are
+    # never left reachable through the exempt proxy.
+    #
+    # What keeps the session working: established/related traffic is accepted, which
+    # covers the replies on the ssh connection carrying the terminal; sshd runs as root;
+    # the -R forwards come out of sshd onto the guest's loopback and -L targets are
+    # loopback listeners. The agent account has no sudo, so it cannot lift the rules, stop
+    # the proxy or edit its allowlist. Side effects while the rules are up: DHCP lease
+    # renewal (systemd-networkd) is blocked, and root's lookups through systemd-resolved
+    # are limited to the allowed domains too.
+    #
+    # The rules are removed on the way out, because rules left behind would silently cap
+    # the next, ordinary launch. They are also cleared before being added, in case a session
+    # that was killed outright left some. Concurrent sessions share the rules and the
+    # allowlist: the first to finish lifts the rules for the others, and the last to start
+    # sets the allowlist for all of them.
+    #
+    # Failing to set either up aborts the launch: starting the agent with the network open,
+    # or without the proxy, after being asked otherwise is the one outcome this must not have.
+    cat > /usr/local/sbin/agent-session <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+
+proxy_user=#{AGENT_PROXY_USER}
+proxy_port=#{AGENT_PROXY_PORT}
+dns_port=#{AGENT_PROXY_DNS_PORT}
+chain=AGENT_NO_EXTERNAL
+fwdchain=AGENT_NO_EXTERNAL_FWD
+dnschain=AGENT_NO_EXTERNAL_DNS
+
+# At least two labels, so a stray "com" cannot allow a whole top-level domain.
+domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+
+usage() {
+  echo "usage: agent-session [--disable-external-access] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
+       "-- claude-agent|qwen-agent [ARGS...]" >&2
+  exit 2
+}
+
+disable_external_access=0
+domains=()
+
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --disable-external-access)
+      disable_external_access=1
+      shift
+      ;;
+    --allow-domain)
+      [ "$#" -ge 2 ] || usage
+      IFS=, read -r -a parts <<< "$2"
+      for domain in "${parts[@]}"; do
+        # Lower-cased, and a leading "*." or "." or trailing "." dropped: every entry
+        # covers its subdomains anyway.
+        domain=$(printf '%s' "$domain" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+        domain=${domain#"*."}
+        domain=${domain#.}
+        domain=${domain%.}
+        [ -n "$domain" ] || continue
+        if ! [[ $domain =~ $domain_re ]]; then
+          echo "agent-session: '$domain' is not a domain name, refusing to start" >&2
+          exit 2
+        fi
+        domains+=("$domain")
+      done
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      usage
+      ;;
+  esac
+done
+
+[ "$#" -ge 1 ] || usage
+case $1 in
+  claude-agent|qwen-agent) launcher=/usr/local/sbin/$1 ;;
+  *) echo "agent-session: unknown agent launcher '$1'" >&2; exit 2 ;;
+esac
+shift
+
+start_proxy() {
+  if [ "${#domains[@]}" -gt 0 ]; then
+    printf '%s\n' "${domains[@]}" | sort -u > /etc/agent-proxy/allowed-domains
+  else
+    : > /etc/agent-proxy/allowed-domains
+  fi
+  /usr/local/sbin/agent-proxy-config
+
+  systemctl restart agent-proxy.service agent-proxy-dns.service
+  for _ in $(seq 1 50); do
+    if systemctl is-active --quiet agent-proxy.service agent-proxy-dns.service &&
+       ss -Hltn "sport = :$proxy_port" | grep -q . &&
+       ss -Hlun "sport = :$dns_port" | grep -q .; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "agent-session: the proxy did not start; see journalctl -u agent-proxy -u agent-proxy-dns" >&2
+  exit 1
+}
+
+cleanup() {
+  for ipt in iptables ip6tables; do
+    command -v $ipt >/dev/null 2>&1 || continue
+    while $ipt -D OUTPUT -j $chain 2>/dev/null; do :; done
+    while $ipt -D FORWARD -j $fwdchain 2>/dev/null; do :; done
+    $ipt -F $chain 2>/dev/null || true
+    $ipt -X $chain 2>/dev/null || true
+    $ipt -F $fwdchain 2>/dev/null || true
+    $ipt -X $fwdchain 2>/dev/null || true
+  done
+  if command -v iptables >/dev/null 2>&1; then
+    while iptables -t nat -D OUTPUT -j $dnschain 2>/dev/null; do :; done
+    iptables -t nat -F $dnschain 2>/dev/null || true
+    iptables -t nat -X $dnschain 2>/dev/null || true
+  fi
+}
+
+# Runs one firewall command, and abandons the launch if it fails. The EXIT trap then
+# takes down whatever had already gone in.
+rule() {
+  "$@" || { echo "agent-session: could not install the firewall rules ($*)" >&2; exit 1; }
+}
+
+install_firewall() {
+  for ipt in iptables ip6tables; do
+    command -v $ipt >/dev/null 2>&1 || { echo "agent-session: $ipt is not installed" >&2; exit 1; }
+    rule $ipt -N $chain
+    rule $ipt -A $chain -o lo -j ACCEPT
+    rule $ipt -A $chain -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    rule $ipt -A $chain -m owner --uid-owner 0 -j ACCEPT
+    rule $ipt -A $chain -m owner --uid-owner vagrant -j ACCEPT
+    rule $ipt -A $chain -m owner --uid-owner $proxy_user -j ACCEPT
+    rule $ipt -A $chain -j REJECT
+    rule $ipt -I OUTPUT -j $chain
+    rule $ipt -N $fwdchain
+    rule $ipt -A $fwdchain -j REJECT
+    rule $ipt -I FORWARD -j $fwdchain
+  done
+
+  # DNS bound for anywhere off the guest is sent to the proxy's forwarder instead, which
+  # matters most for systemd-resolved: every ordinary lookup goes through it, and its
+  # queries upstream would otherwise just be rejected. IPv4 only, since the forwarder
+  # listens on 127.0.0.1; DNS over IPv6 stays rejected by the chain above.
+  rule iptables -t nat -N $dnschain
+  rule iptables -t nat -A $dnschain -o lo -j RETURN
+  rule iptables -t nat -A $dnschain -m owner --uid-owner 0 -j RETURN
+  rule iptables -t nat -A $dnschain -m owner --uid-owner vagrant -j RETURN
+  rule iptables -t nat -A $dnschain -m owner --uid-owner $proxy_user -j RETURN
+  rule iptables -t nat -A $dnschain -p udp --dport 53 -j REDIRECT --to-ports $dns_port
+  rule iptables -t nat -A $dnschain -p tcp --dport 53 -j REDIRECT --to-ports $dns_port
+  rule iptables -t nat -I OUTPUT -j $dnschain
+
+  # Names resolved before the rules went in would otherwise still be answered from cache.
+  resolvectl flush-caches 2>/dev/null || true
+}
+
+if [ "$disable_external_access" = 1 ] || [ "${#domains[@]}" -gt 0 ]; then
+  start_proxy
+fi
+
+if [ "$disable_external_access" = 1 ]; then
+  cleanup
+  trap cleanup EXIT
+  # Turned into an ordinary exit, so the EXIT trap still runs when the ssh connection
+  # drops or the session is killed.
+  trap 'exit 129' HUP
+  trap 'exit 143' TERM
+  install_firewall
+fi
+
+launcher_args=()
+[ "${#domains[@]}" -eq 0 ] || launcher_args+=(--use-proxy)
+
+# Not exec'd, so that this shell is still here to run the EXIT trap afterwards.
+status=0
+"$launcher" "${launcher_args[@]}" "$@" || status=$?
+exit "$status"
+SCRIPT
+    chown root:root /usr/local/sbin/agent-session
+    chmod 755 /usr/local/sbin/agent-session
   SHELL
 
   config.vm.provision "claude-mcp-paths",

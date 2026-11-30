@@ -117,6 +117,28 @@ host — including outside the synced directory.
 
 The `claude.sh` or `claude.ps1` script is expected to be called by the IDE when launching Claude Code.
 
+Both accept the same network options as the QWEN scripts:
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
+| `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy |
+
+The allowlist defaults to the endpoints Claude Code itself uses, so with
+`--disable-external-access` it keeps working out of the box:
+
+| Domain | Used for |
+| --- | --- |
+| `anthropic.com` | The Claude API (`api.`), login (`console.`), telemetry (`statsig.`) and MCP connectors configured on claude.ai (`mcp-proxy.`) — subdomains are included |
+| `platform.claude.com`, `claude.ai` | Login and account access |
+| `octopus.com`, `octopus.app` | Octopus Deploy (`octopus.app` hosts Octopus Cloud instances) |
+
+`--allow-domain` adds to these:
+
+```bash
+./claude.sh --disable-external-access --allow-domain github.com
+```
+
 # Updating Claude Code
 
 Update Claude Code with:
@@ -139,7 +161,8 @@ Both scripts accept optional override arguments that update the agent's configur
 | `--reasoning-effort VALUE` | enum | Set reasoning effort: `none`, `low`, `medium`, `high`, or `max` |
 | `--context-window-size INTEGER` | integer | Override the context window size |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
-| `--disable-external-access` | flag | Block the agent's network access except loopback (see below) |
+| `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see below) |
+| `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy (see below) |
 
 ```bash
 # Launch with a specific model and reasoning effort
@@ -149,14 +172,47 @@ Both scripts accept optional override arguments that update the agent's configur
 ./qwen.ps1 --context-window-size 128000 --ollama-host 192.168.1.100
 ```
 
-## Disabling external access
+## Restricting network access
+
+All four launch scripts go through `agent-session`, a root-owned wrapper installed in the guest
+by the `agent-proxy` provisioner. It sets up the session's network restrictions, runs the
+agent, and takes the firewall rules down again when the session ends. If a restriction that
+was asked for cannot be set up, the agent is not started.
+
+### The domain proxy
+
+`--allow-domain DOMAIN` (repeatable; a value can also be a comma-separated list) starts a
+proxy in the guest that only reaches the listed domains and their subdomains: `github.com`
+also allows `api.github.com`. The agent is pointed at it through `HTTP_PROXY`/`HTTPS_PROXY`
+(and their lower-case forms), with `NO_PROXY` covering loopback so the forwarded host ports
+are still reached directly. Requests for any other host, IP literals included, are refused
+with a 403.
+
+The proxy is [tinyproxy](https://tinyproxy.github.io/) on `127.0.0.1:8888`, plus a
+[dnsmasq](https://thekelleys.org.uk/dnsmasq/doc.html) DNS forwarder on `127.0.0.1:5300` that
+only resolves the allowed domains. Both run as their own system account, `agent-proxy`, as
+the `agent-proxy` and `agent-proxy-dns` systemd units. The allowlist is in
+`/etc/agent-proxy/allowed-domains`, and the services log to the journal
+(`journalctl -u agent-proxy -u agent-proxy-dns`).
+
+Without `--disable-external-access`, the proxy only applies to tools that honour the proxy
+variables. Anything that ignores them still has the normal network.
+
+### Disabling external access
 
 `--disable-external-access` adds guest firewall rules (iptables/ip6tables) that reject all
 new outbound connections except over the loopback interface, for the length of the session.
-Only `root` and `vagrant` are exempt, so processes run by other accounts can't be used to
-get around it. SSH keeps working, as do all the forwarded ports (the `-R` ports
-and the `-L` port), because they are loopback traffic in the guest. The rules are removed when
-the session ends. DHCP lease renewal is blocked while they are in place. If the rules cannot be installed, the agent is not started.
+Only `root`, `vagrant` and the proxy's `agent-proxy` account are exempt, so processes run by
+other accounts can't be used to get around it, and the proxy becomes the agent's only way
+out. SSH keeps working, as do all the forwarded ports (the `-R` ports and the `-L` port),
+because they are loopback traffic in the guest. The rules are removed when the session ends.
+
+DNS that would leave the guest, including systemd-resolved's queries to its upstream servers,
+is redirected to the proxy's DNS forwarder, so only the allowed domains resolve. A session
+with this flag always rewrites the allowlist, to empty if no `--allow-domain` was given, so
+an earlier session's domains are never left reachable. While the rules are in place, DHCP
+lease renewal is blocked, and lookups by `root` and `vagrant` through systemd-resolved are
+limited to the allowed domains too.
 
 The rules also cover forwarded traffic. Containers started by the agent's rootless Docker
 (and so kind clusters) run in a nested network namespace, and their traffic can reach the
@@ -167,7 +223,8 @@ go through sshd over loopback. The chain is installed and removed together with 
 
 Because only loopback is allowed, an `--ollama-host` pointing at another machine will be
 unreachable; leave Ollama on the host's localhost via the `11434` forward instead. Concurrent
-sessions share the rules, so the first one to exit lifts them for the others.
+sessions share the rules and the allowlist: the first one to exit lifts the rules for the
+others, and the last one to start sets the allowlist for all of them.
 
 Arguments are left alone when not passed, which is how the IDE typically calls these scripts.
 An unrecognized argument causes an error and non-zero exit.
