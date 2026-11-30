@@ -71,6 +71,11 @@ PWSH_VERSION = "7.6.4"
 # version, so a reprovision picks up the latest patch of the same major release.
 DOTNET_CHANNEL = "10.0"
 
+# The Node.js major release, from NodeSource's apt repository for that release. A major
+# rather than "LTS", which moves to the next major each October, so apt upgrades stay
+# within it and pick up its patches; bump this to move to the next one.
+NODE_MAJOR = "24"
+
 # The Kubernetes minor release kubectl is installed from. pkgs.k8s.io publishes one apt
 # repository per minor release, so apt upgrades stay within it and pick up its patches;
 # bump this to move to the next one.
@@ -940,8 +945,13 @@ PROFILE
     chown root:root /etc/profile.d/docker-rootless.sh
     chmod 644 /etc/profile.d/docker-rootless.sh
 
-    curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -
-    apt-get install -y nodejs
+    # The version is spelled out so that a box provisioned from an earlier, newer major
+    # (setup_lts.x used to be followed here) is moved back to this one: apt would
+    # otherwise keep the newer package it already has. --allow-downgrades covers that case.
+    curl -fsSL https://deb.nodesource.com/setup_#{NODE_MAJOR}.x | bash -
+    apt-get install -y --allow-downgrades "nodejs=#{NODE_MAJOR}.*"
+    node --version | grep -q "^v#{NODE_MAJOR}[.]" \
+      || { echo "expected Node.js #{NODE_MAJOR}, got $(node --version)" >&2; exit 1; }
 
     npm install -g @anthropic-ai/claude-code
 
