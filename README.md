@@ -122,6 +122,9 @@ Both accept the same network options as the QWEN scripts:
 | Argument | Type | Description |
 | --- | --- | --- |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
+| `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`claude -p`), print the result and exit |
+| `--stream` | flag | With `--prompt`, show the output as it is generated |
+| `--token-usage` | flag | With `--stream`, save the run's token counts to `tokenusage.json` in the directory the script was called from |
 | `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |

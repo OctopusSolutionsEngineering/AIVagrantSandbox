@@ -13,6 +13,20 @@ if (-not $env:VAGRANT_DOTFILE_PATH) { $env:VAGRANT_DOTFILE_PATH = Join-Path $HOM
 $disableExternalAccess = $false
 $exposeAzurite = $false
 
+# With --prompt (or -p), Claude Code runs the prompt non-interactively (`claude -p`),
+# prints the result and exits instead of opening an interactive session. $null means no
+# prompt was given; '' is a given, empty one.
+$prompt = $null
+
+# With --stream as well, the output of a --prompt run is shown as it is generated rather
+# than all at once when claude finishes. See where $launchCmd is built below.
+$stream = $false
+
+# With --token-usage as well, the token counts of a --stream run are saved to
+# tokenusage.json in the directory this script was called from, in the same form
+# qwen.ps1 writes them.
+$tokenUsage = $false
+
 # Host ports to forward into the guest, from each --forward-port (repeatable; a value may
 # also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
 # host's loopback is reachable on the same port on the guest's.
@@ -58,6 +72,22 @@ while ($i -lt $args.Count) {
         Add-ForwardPorts $arg ([string] $args[$i + 1])
         $i += 2
     }
+    elseif ($arg -eq '--stream') {
+        $stream = $true
+        $i += 1
+    }
+    elseif ($arg -eq '--token-usage') {
+        $tokenUsage = $true
+        $i += 1
+    }
+    elseif ($arg -eq '--prompt' -or $arg -eq '-p') {
+        if ($i + 1 -ge $args.Count) {
+            [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
+            exit 1
+        }
+        $prompt = [string] $args[$i + 1]
+        $i += 2
+    }
     elseif ($arg -eq '--allow-domain') {
         if ($i + 1 -ge $args.Count) {
             [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
@@ -67,9 +97,19 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)")
         exit 1
     }
+}
+
+if ($stream -and $null -eq $prompt) {
+    [Console]::Error.WriteLine('claude.ps1: --stream only applies to a non-interactive run, so it needs --prompt')
+    exit 1
+}
+
+if ($tokenUsage -and -not $stream) {
+    [Console]::Error.WriteLine('claude.ps1: --token-usage reads the token counts from the event stream, so it needs --stream')
+    exit 1
 }
 
 # The working directory is set to the project currently open in the IDE.
@@ -187,7 +227,85 @@ foreach ($port in $forwardGuestPorts) {
 }
 if ($shownPorts.Count -gt 0) { Write-Host "Guest ports forwarded to the host: $($shownPorts -join ' ')" }
 
-vagrant ssh -c "exec sudo /usr/local/sbin/agent-session$sessionArgs -- claude-agent --dir $startRelQ" -- -t `
-  -R 64518:127.0.0.1:64518 `
-  @extraForwards
-exit $LASTEXITCODE
+# Everything after --dir is passed by the guest launcher straight through to claude, so a
+# prompt becomes `claude -p PROMPT`. Quoted because the guest shell re-parses the command.
+$agentArgs = "--dir $startRelQ"
+if ($null -ne $prompt) {
+    $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
+}
+# claude only emits stream-json from a -p run with --verbose.
+if ($stream) {
+    $agentArgs += ' --output-format stream-json --verbose --include-partial-messages'
+}
+$launchCmd = "exec sudo /usr/local/sbin/agent-session$sessionArgs -- claude-agent $agentArgs"
+
+# --stream turns claude's stream-json back into readable output with jq in the guest, and
+# --token-usage keeps a copy of the raw events there to read the usage from afterwards.
+# See claude.sh for the details; the filters must stay the same in both scripts.
+if ($stream) {
+    # Single-quoted so that PowerShell leaves jq's syntax alone.
+    $streamFilter = @'
+fromjson? |
+if .type == "stream_event" and .parent_tool_use_id == null then
+  if .event.type == "content_block_delta" and .event.delta.type == "text_delta" then .event.delta.text
+  elif .event.type == "message_stop" then "\n"
+  else empty end
+elif .type == "assistant" and .parent_tool_use_id == null then
+  .message.content[]? | select(.type == "tool_use") | "[tool] \(.name) \(.input | tostring | .[0:200])\n"
+elif .type == "result" and .is_error then
+  "[error] \(.result // .subtype)\n"
+else empty end
+'@
+    $streamFilter = $streamFilter.Replace("`r`n", "`n").TrimEnd("`n")
+    $streamFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($streamFilter))
+    $teePart = ''
+    if ($tokenUsage) {
+        $rawEvents = "/home/vagrant/claude-events-$([guid]::NewGuid().ToString('N')).jsonl"
+        $teePart = " | tee $rawEvents"
+    }
+    $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '')$teePart | jq -Rrj --unbuffered `"`$(echo $streamFilterB64 | base64 -d)`""
+}
+
+# An interactive session gets a terminal (-t). A --prompt run gets none (-T) and empty
+# stdin: `claude -p` otherwise waits for piped input whenever stdin is not a terminal, as
+# it is under a CI or deployment agent. See claude.sh.
+if ($null -ne $prompt) {
+    $null | vagrant ssh -c $launchCmd -- -T `
+      -R 64518:127.0.0.1:64518 `
+      @extraForwards
+}
+else {
+    vagrant ssh -c $launchCmd -- -t `
+      -R 64518:127.0.0.1:64518 `
+      @extraForwards
+}
+$status = $LASTEXITCODE
+
+# The run ends with a "result" event, the only one with a top-level usage object. Its counts
+# are converted to qwen.ps1's form (input_tokens covers all input, cached included, and
+# total_tokens is input plus output). A second connection pulls it out of the copy tee kept
+# and deletes the copy. See claude.sh.
+if ($tokenUsage) {
+    $usageFile = Join-Path $startDir 'tokenusage.json'
+    $usageFilter = @'
+[inputs | fromjson? | .usage? // empty] | last // empty
+| ((.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)) as $in
+| {input_tokens: $in, output_tokens: (.output_tokens // 0),
+   cache_read_input_tokens: (.cache_read_input_tokens // 0),
+   cache_creation_input_tokens: (.cache_creation_input_tokens // 0),
+   total_tokens: ($in + (.output_tokens // 0))}
+'@
+    $usageFilter = $usageFilter.Replace("`r`n", "`n").TrimEnd("`n")
+    $usageFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($usageFilter))
+    $usage = ($null | vagrant ssh --no-tty -c "jq -nR `"`$(echo $usageFilterB64 | base64 -d)`" $rawEvents; rm -f $rawEvents") -join "`n"
+    if ($usage.Trim() -ne '') {
+        # Written without a byte-order mark, which Windows PowerShell's UTF8 encoding adds.
+        [IO.File]::WriteAllText($usageFile, "$usage`n", (New-Object Text.UTF8Encoding $false))
+        [Console]::Error.WriteLine("Token usage saved to $usageFile")
+    }
+    else {
+        [Console]::Error.WriteLine("claude.ps1: the run reported no token usage, so $usageFile was not written")
+    }
+}
+
+exit $status

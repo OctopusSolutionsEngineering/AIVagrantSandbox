@@ -13,6 +13,21 @@ export VAGRANT_DOTFILE_PATH="${VAGRANT_DOTFILE_PATH:-$HOME/.vagrant-dots/aivagra
 disable_external_access=0
 expose_azurite=0
 
+# With --prompt (or -p), Claude Code runs the prompt non-interactively (`claude -p`),
+# prints the result and exits instead of opening an interactive session. Tracked
+# separately from the text so that an empty prompt still counts as having been given.
+prompt=
+have_prompt=0
+
+# With --stream as well, the output of a --prompt run is shown as it is generated rather
+# than all at once when claude finishes. See where launch_cmd is built below.
+stream=0
+
+# With --token-usage as well, the token counts of a --stream run are saved to
+# tokenusage.json in the directory this script was called from, in the same form qwen.sh
+# writes them.
+token_usage=0
+
 # Host ports to forward into the guest, from each --forward-port (repeatable; a value may
 # also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
 # host's loopback is reachable on the same port on the guest's.
@@ -64,12 +79,36 @@ while [ $# -gt 0 ]; do
       allow_domains+=("$2")
       shift 2
       ;;
+    --stream)
+      stream=1
+      shift
+      ;;
+    --token-usage)
+      token_usage=1
+      shift
+      ;;
+    --prompt | -p)
+      [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
+      prompt=$2
+      have_prompt=1
+      shift 2
+      ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)" >&2
       exit 1
       ;;
   esac
 done
+
+if [ "$stream" = 1 ] && [ "$have_prompt" = 0 ]; then
+  echo "claude.sh: --stream only applies to a non-interactive run, so it needs --prompt" >&2
+  exit 1
+fi
+
+if [ "$token_usage" = 1 ] && [ "$stream" = 0 ]; then
+  echo "claude.sh: --token-usage reads the token counts from the event stream, so it needs --stream" >&2
+  exit 1
+fi
 
 # The working directory is set to the project currently open in the IDE.
 echo "Host project directory: $PWD"
@@ -166,5 +205,83 @@ for port in ${forward_guest_ports[@]+"${forward_guest_ports[@]}"}; do
 done
 [ -z "$shown_ports" ] || echo "Guest ports forwarded to the host:$shown_ports"
 
-vagrant ssh -c "exec sudo /usr/local/sbin/agent-session$session_args -- claude-agent --dir $start_rel_q" -- -t \
-  ${extra_forwards[@]+"${extra_forwards[@]}"}
+# Everything after --dir is passed by the guest launcher straight through to claude, so a
+# prompt becomes `claude -p PROMPT`. Quoted for the same reason as the start directory:
+# the guest shell re-parses the command string.
+agent_args="--dir $start_rel_q"
+if [ "$have_prompt" = 1 ]; then
+  agent_args="$agent_args -p $(printf '%q' "$prompt")"
+fi
+# claude only emits stream-json from a -p run with --verbose.
+if [ "$stream" = 1 ]; then
+  agent_args="$agent_args --output-format stream-json --verbose --include-partial-messages"
+fi
+launch_cmd="exec sudo /usr/local/sbin/agent-session$session_args -- claude-agent $agent_args"
+
+# In text mode claude holds all of its output back until the run is over, so --stream has
+# it emit stream-json instead (the same event format qwen uses) and turns that back into
+# readable output with jq, which runs in the guest so that the host needs no jq of its own.
+# The filter prints the main agent's text as it arrives, a line for each tool call, and the
+# error a failed run ends with. -R plus fromjson? skips any line that is not JSON;
+# --unbuffered flushes after every event; pipefail makes the exit status claude's rather
+# than jq's. It is shipped base64-encoded so that neither shell has to re-parse it.
+if [ "$stream" = 1 ]; then
+  stream_filter='fromjson? |
+if .type == "stream_event" and .parent_tool_use_id == null then
+  if .event.type == "content_block_delta" and .event.delta.type == "text_delta" then .event.delta.text
+  elif .event.type == "message_stop" then "\n"
+  else empty end
+elif .type == "assistant" and .parent_tool_use_id == null then
+  .message.content[]? | select(.type == "tool_use") | "[tool] \(.name) \(.input | tostring | .[0:200])\n"
+elif .type == "result" and .is_error then
+  "[error] \(.result // .subtype)\n"
+else empty end'
+  stream_filter_b64=$(printf '%s' "$stream_filter" | base64 | tr -d '\n')
+  # With --token-usage, tee keeps a copy of the raw events in the guest as they pass, to be
+  # read back once the session is over (see the end of this script). /home/vagrant is mode
+  # 700, so the copy is out of the agent account's reach; the name is unique per run.
+  tee_part=
+  if [ "$token_usage" = 1 ]; then
+    raw_events=/home/vagrant/claude-events-$$-$RANDOM.jsonl
+    tee_part=" | tee $raw_events"
+  fi
+  launch_cmd="set -o pipefail; ${launch_cmd#exec }$tee_part | jq -Rrj --unbuffered \"\$(echo $stream_filter_b64 | base64 -d)\""
+fi
+
+# An interactive session gets a terminal (-t). A --prompt run gets none (-T) and reads
+# stdin from /dev/null: `claude -p` otherwise waits for piped input whenever stdin is not
+# a terminal, as it is under a CI or deployment agent, and its output stays free of the
+# \r\n line endings and merged stderr a terminal adds.
+if [ "$have_prompt" = 1 ]; then
+  vagrant ssh -c "$launch_cmd" -- -T \
+    ${extra_forwards[@]+"${extra_forwards[@]}"} < /dev/null
+else
+  vagrant ssh -c "$launch_cmd" -- -t \
+    ${extra_forwards[@]+"${extra_forwards[@]}"}
+fi
+status=$?
+
+# The run ends with a "result" event, the only one with a top-level usage object. Claude
+# reports fresh, cache-write and cache-read input separately and gives no total, so the
+# counts are converted to qwen.sh's form: input_tokens covers all input, cached included,
+# and total_tokens is input plus output. cache_creation_input_tokens is kept as well. A
+# second connection pulls the usage out of the copy tee kept and deletes the copy. The
+# filter is shipped base64-encoded, like the stream filter.
+if [ "$token_usage" = 1 ]; then
+  usage_file=$start_dir/tokenusage.json
+  usage_filter='[inputs | fromjson? | .usage? // empty] | last // empty
+| ((.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)) as $in
+| {input_tokens: $in, output_tokens: (.output_tokens // 0),
+   cache_read_input_tokens: (.cache_read_input_tokens // 0),
+   cache_creation_input_tokens: (.cache_creation_input_tokens // 0),
+   total_tokens: ($in + (.output_tokens // 0))}'
+  usage_filter_b64=$(printf '%s' "$usage_filter" | base64 | tr -d '\n')
+  usage=$(vagrant ssh --no-tty -c "jq -nR \"\$(echo $usage_filter_b64 | base64 -d)\" $raw_events; rm -f $raw_events" < /dev/null)
+  if [ -n "$usage" ]; then
+    printf '%s\n' "$usage" > "$usage_file" && echo "Token usage saved to $usage_file" >&2
+  else
+    echo "claude.sh: the run reported no token usage, so $usage_file was not written" >&2
+  fi
+fi
+
+exit $status
