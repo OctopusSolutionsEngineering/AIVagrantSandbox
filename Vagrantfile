@@ -536,6 +536,18 @@ PROFILE
     chown root:root /etc/claude-code
     chmod 755 /etc/claude-code
 
+    # Claude Code's own command sandbox is turned off ("enabled": false below). It gave
+    # every Bash command a private network namespace and no Docker socket, so the agent
+    # could not start or reach local servers it needs, such as an Octopus instance a
+    # project's tests run against: a server started by one command was unreachable from
+    # the next. What contains the agent is the VM itself, the unprivileged agent account,
+    # and the agent-session firewall and domain proxy, which apply to every process the
+    # agent account runs, sandboxed or not. Turning it off does lose the per-command
+    # filesystem and credential rules below: the agent's commands now see the
+    # ANTHROPIC_API_KEY in its environment, and the denyRead/denyWrite paths are limited
+    # only by file permissions. The rest of the sandbox block is kept so it can be turned
+    # back on by flipping "enabled".
+    #
     # The sandbox's allowWrite list in the JSON below (JSON takes no comments) names
     # these directories. ~/.azure holds the Azure CLI login state. ~/.npm/_cacache is
     # npm's download cache: without write access `npx` cannot fetch a package that
@@ -596,7 +608,7 @@ PROFILE
     "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"
   },
   "sandbox": {
-    "enabled": true,
+    "enabled": false,
     "allowUnsandboxedCommands": false,
     "excludedCommands": [
       "docker *",
