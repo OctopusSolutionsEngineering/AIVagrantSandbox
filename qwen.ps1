@@ -29,6 +29,40 @@ $stream = $false
 # tokenusage.json in the directory this script was called from.
 $tokenUsage = $false
 
+# With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
+# and table storage) are forwarded into the guest. Off by default, so the agent can only
+# reach the host services it is given.
+$exposeAzurite = $false
+
+# With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
+# default, like Azurite's.
+$exposeStrata = $false
+
+# With --expose-ollama, the host's Ollama port (11434) is forwarded into the guest. Off by
+# default, like Azurite's and Strata's.
+$exposeOllama = $false
+
+# Host ports to forward into the guest, from each --forward-port (repeatable; a value may
+# also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
+# host's loopback is reachable on the same port on the guest's.
+$forwardPorts = @()
+# Guest ports to forward to the host, from each --forward-guest-port (same format). Each
+# becomes -L 127.0.0.1:PORT:127.0.0.1:PORT, so a service on the guest's loopback is
+# reachable on the same port on the host's loopback (and not from other machines).
+$forwardGuestPorts = @()
+function Add-ForwardPorts([string] $flag, [string] $value) {
+    foreach ($p in $value.Split(',')) {
+        $p = $p.Trim()
+        if ($p -eq '') { continue }
+        if ($p -notmatch '^[0-9]{1,5}$' -or [int] $p -lt 1 -or [int] $p -gt 65535) {
+            [Console]::Error.WriteLine("qwen.ps1: ${flag}: '$p' is not a port number (1-65535)")
+            exit 1
+        }
+        if ($flag -eq '--forward-port') { $script:forwardPorts += [int] $p }
+        else { $script:forwardGuestPorts += [int] $p }
+    }
+}
+
 $i = 0
 while ($i -lt $args.Count) {
      $arg = [string] $args[$i]
@@ -47,6 +81,30 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--expose-azurite') {
+         $exposeAzurite = $true
+         $i += 1
+         continue
+     }
+     if ($arg -eq '--expose-strata') {
+         $exposeStrata = $true
+         $i += 1
+         continue
+     }
+     if ($arg -eq '--expose-ollama') {
+         $exposeOllama = $true
+         $i += 1
+         continue
+     }
+     if ($arg -eq '--forward-port' -or $arg -eq '--forward-guest-port') {
+         if ($i + 1 -ge $args.Count) {
+             [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
+             exit 1
+         }
+         Add-ForwardPorts $arg ([string] $args[$i + 1])
+         $i += 2
+         continue
+     }
      if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--allow-domain') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
@@ -61,7 +119,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --stream, --token-usage, or --disable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --disable-external-access)")
          exit 1
      }
 }
@@ -201,9 +259,10 @@ if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or 
 # credentials the agent may need live in root-owned files that the claude account cannot
 # read: the launcher is what reads them, forwards them, and then drops to that account.
 #
-# Ollama listens on the host, not in the guest, so 11434 is a reverse forward like 64342
-# rather than a route to the host's LAN address: -R makes 127.0.0.1:11434 *inside* the
-# guest come out of the host's own loopback. A host Ollama left bound to localhost needs
+# Ollama listens on the host, not in the guest, so with --expose-ollama it is reached
+# through a reverse forward rather than a route to the host's LAN address: -R makes
+# 127.0.0.1:11434 *inside* the guest come out of the host's own loopback. It is not
+# forwarded by default. A host Ollama left bound to localhost needs
 # no rebinding to 0.0.0.0 and no firewall hole, and the guest-side address stays the same
 # whatever the provider hands out for the host. Point the agent's baseUrl at
 # http://127.0.0.1:11434/v1.
@@ -261,19 +320,41 @@ else empty end
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
 # loopback; -L does the reverse. The ports are:
-#   64342        the IDE's MCP server (IntelliJ IDEA)
-#   11434        Ollama
-#   10000-10002  Azurite (blob, queue and table storage)
-#   8080         Strata
+#   10000-10002  Azurite (blob, queue and table storage), only with --expose-azurite
+#   8080         Strata, only with --expose-strata
+#   11434        Ollama, only with --expose-ollama
+#   --forward-port ports, forwarded -R to the same port (e.g. 64342 for the IDE's MCP server)
 #   8083         forwarded -L, so the host can reach Octopus running in the guest
+# Ports forwarded on request: host ports (-R) from --expose-azurite (Azurite's),
+# --expose-strata (Strata's), --expose-ollama (Ollama's) and --forward-port, guest ports (-L) from --forward-guest-port. A port that is already
+# forwarded in the same direction is skipped, since ssh would only warn that the second
+# forward failed. An empty array splats to no arguments.
+if ($exposeAzurite) { $forwardPorts += @(10000, 10001, 10002) }
+if ($exposeStrata) { $forwardPorts += @(8080) }
+if ($exposeOllama) { $forwardPorts += @(11434) }
+$extraForwards = @()
+$seenPorts = @()
+$shownPorts = @()
+foreach ($port in $forwardPorts) {
+    if ($seenPorts -contains $port) { continue }
+    $seenPorts += $port
+    $shownPorts += $port
+    $extraForwards += @('-R', "${port}:127.0.0.1:${port}")
+}
+if ($shownPorts.Count -gt 0) { Write-Host "Host ports forwarded to the guest: $($shownPorts -join ' ')" }
+$seenPorts = @(8083)
+$shownPorts = @()
+foreach ($port in $forwardGuestPorts) {
+    if ($seenPorts -contains $port) { continue }
+    $seenPorts += $port
+    $shownPorts += $port
+    $extraForwards += @('-L', "127.0.0.1:${port}:127.0.0.1:${port}")
+}
+if ($shownPorts.Count -gt 0) { Write-Host "Guest ports forwarded to the host: $($shownPorts -join ' ')" }
+
 vagrant ssh -c $launchCmd -- -t `
-  -R 64342:127.0.0.1:64342 `
-  -R 11434:127.0.0.1:11434 `
   -L 127.0.0.1:8083:127.0.0.1:8083 `
-  -R 10000:127.0.0.1:10000 `
-  -R 10001:127.0.0.1:10001 `
-  -R 10002:127.0.0.1:10002 `
-  -R 8080:127.0.0.1:8080
+  @extraForwards
 $status = $LASTEXITCODE
 
 # The run ends with a "result" event, the only one with a top-level usage object. A second

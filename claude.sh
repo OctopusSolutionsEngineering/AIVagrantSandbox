@@ -8,7 +8,36 @@ export VAGRANT_DOTFILE_PATH="${VAGRANT_DOTFILE_PATH:-$HOME/.vagrant-dots/aivagra
 # agent then needs the Anthropic API among the allowed domains to work at all. Both are
 # handled in the guest by agent-session; see the Vagrantfile. The allowlist starts out as
 # the domains Claude Code itself needs; --allow-domain adds to it.
+# --expose-azurite forwards the Azurite emulator's ports on the host (10000-10002: blob,
+# queue and table storage) into the guest; they are not forwarded otherwise.
 disable_external_access=0
+expose_azurite=0
+
+# Host ports to forward into the guest, from each --forward-port (repeatable; a value may
+# also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
+# host's loopback is reachable on the same port on the guest's.
+forward_ports=()
+# Guest ports to forward to the host, from each --forward-guest-port (same format). Each
+# becomes -L 127.0.0.1:PORT:127.0.0.1:PORT, so a service on the guest's loopback is
+# reachable on the same port on the host's loopback (and not from other machines).
+forward_guest_ports=()
+add_forward_ports() {
+  local flag=$1 parts p
+  IFS=, read -r -a parts <<< "$2"
+  for p in ${parts[@]+"${parts[@]}"}; do
+    p=$(printf '%s' "$p" | tr -d '[:space:]')
+    [ -n "$p" ] || continue
+    if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ $((10#$p)) -lt 1 ] || [ $((10#$p)) -gt 65535 ]; then
+      echo "claude.sh: $flag: '$p' is not a port number (1-65535)" >&2
+      exit 1
+    fi
+    if [ "$flag" = --forward-port ]; then
+      forward_ports+=($((10#$p)))
+    else
+      forward_guest_ports+=($((10#$p)))
+    fi
+  done
+}
 # anthropic.com and its subdomains cover the API (api.), login (console.), telemetry
 # (statsig.) and MCP connectors configured on claude.ai (mcp-proxy.); platform.claude.com
 # and claude.ai cover login too; octopus.com and octopus.app (Octopus Cloud instances)
@@ -21,13 +50,22 @@ while [ $# -gt 0 ]; do
       disable_external_access=1
       shift
       ;;
+    --expose-azurite)
+      expose_azurite=1
+      shift
+      ;;
+    --forward-port | --forward-guest-port)
+      [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
+      add_forward_ports "$1" "$2"
+      shift 2
+      ;;
     --allow-domain)
       [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
       allow_domains+=("$2")
       shift 2
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN or --disable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -101,8 +139,32 @@ if [ "${#allow_domains[@]}" -gt 0 ]; then
   done
 fi
 
+# Ports forwarded on request: host ports (-R) from --expose-azurite (Azurite's) and
+# --forward-port, guest ports (-L) from --forward-guest-port. A port that is already
+# forwarded in the same direction is skipped, since ssh would only warn that the second
+# forward failed. Expanded with ${...+...} so an empty list is safe under macOS's bash 3.2.
+if [ "$expose_azurite" = 1 ]; then
+  forward_ports+=(10000 10001 10002)
+fi
+extra_forwards=()
+seen_ports="  "
+shown_ports=
+for port in ${forward_ports[@]+"${forward_ports[@]}"}; do
+  case $seen_ports in *" $port "*) continue ;; esac
+  seen_ports="$seen_ports$port "
+  shown_ports="$shown_ports $port"
+  extra_forwards+=(-R "$port:127.0.0.1:$port")
+done
+[ -z "$shown_ports" ] || echo "Host ports forwarded to the guest:$shown_ports"
+seen_ports="  "
+shown_ports=
+for port in ${forward_guest_ports[@]+"${forward_guest_ports[@]}"}; do
+  case $seen_ports in *" $port "*) continue ;; esac
+  seen_ports="$seen_ports$port "
+  shown_ports="$shown_ports $port"
+  extra_forwards+=(-L "127.0.0.1:$port:127.0.0.1:$port")
+done
+[ -z "$shown_ports" ] || echo "Guest ports forwarded to the host:$shown_ports"
+
 vagrant ssh -c "exec sudo /usr/local/sbin/agent-session$session_args -- claude-agent --dir $start_rel_q" -- -t \
-  -R 64342:127.0.0.1:64342 \
-  -R 10000:127.0.0.1:10000 \
-  -R 10001:127.0.0.1:10001 \
-  -R 10002:127.0.0.1:10002
+  ${extra_forwards[@]+"${extra_forwards[@]}"}

@@ -31,6 +31,45 @@ stream=0
 # tokenusage.json in the directory this script was called from.
 token_usage=0
 
+# With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
+# and table storage) are forwarded into the guest. Off by default, so the agent can only
+# reach the host services it is given.
+expose_azurite=0
+
+# With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
+# default, like Azurite's.
+expose_strata=0
+
+# With --expose-ollama, the host's Ollama port (11434) is forwarded into the guest. Off by
+# default, like Azurite's and Strata's.
+expose_ollama=0
+
+# Host ports to forward into the guest, from each --forward-port (repeatable; a value may
+# also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
+# host's loopback is reachable on the same port on the guest's.
+forward_ports=()
+# Guest ports to forward to the host, from each --forward-guest-port (same format). Each
+# becomes -L 127.0.0.1:PORT:127.0.0.1:PORT, so a service on the guest's loopback is
+# reachable on the same port on the host's loopback (and not from other machines).
+forward_guest_ports=()
+add_forward_ports() {
+  local flag=$1 parts p
+  IFS=, read -r -a parts <<< "$2"
+  for p in ${parts[@]+"${parts[@]}"}; do
+    p=$(printf '%s' "$p" | tr -d '[:space:]')
+    [ -n "$p" ] || continue
+    if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ $((10#$p)) -lt 1 ] || [ $((10#$p)) -gt 65535 ]; then
+      echo "qwen.sh: $flag: '$p' is not a port number (1-65535)" >&2
+      exit 1
+    fi
+    if [ "$flag" = --forward-port ]; then
+      forward_ports+=($((10#$p)))
+    else
+      forward_guest_ports+=($((10#$p)))
+    fi
+  done
+}
+
 while [ $# -gt 0 ]; do
   case $1 in
       --disable-external-access)
@@ -45,6 +84,23 @@ while [ $# -gt 0 ]; do
          token_usage=1
          shift
           ;;
+      --expose-azurite)
+         expose_azurite=1
+         shift
+          ;;
+      --expose-strata)
+         expose_strata=1
+         shift
+          ;;
+      --expose-ollama)
+         expose_ollama=1
+         shift
+          ;;
+      --forward-port | --forward-guest-port)
+         [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
+         add_forward_ports "$1" "$2"
+         shift 2
+          ;;
       --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --allow-domain)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
         case $1 in
@@ -58,7 +114,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --stream, --token-usage, or --disable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --disable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -176,9 +232,10 @@ fi
 # credentials the agent may need live in root-owned files that the claude account cannot
 # read: the launcher is what reads them, forwards them, and then drops to that account.
 #
-# Ollama listens on the host, not in the guest, so 11434 is a reverse forward like 64342
-# rather than a route to the host's LAN address: -R makes 127.0.0.1:11434 *inside* the
-# guest come out of the host's own loopback. A host Ollama left bound to localhost needs
+# Ollama listens on the host, not in the guest, so with --expose-ollama it is reached
+# through a reverse forward rather than a route to the host's LAN address: -R makes
+# 127.0.0.1:11434 *inside* the guest come out of the host's own loopback. It is not
+# forwarded by default. A host Ollama left bound to localhost needs
 # no rebinding to 0.0.0.0 and no firewall hole, and the guest-side address stays the same
 # whatever the provider hands out for the host. Point the agent's baseUrl at
 # http://127.0.0.1:11434/v1.
@@ -246,19 +303,47 @@ fi
 
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
 # loopback; -L does the reverse. The ports are:
-#   64342        the IDE's MCP server (IntelliJ IDEA)
-#   11434        Ollama
-#   10000-10002  Azurite (blob, queue and table storage)
-#   8080         Strata
-#   8081         forwarded -L, so the host can reach Octopus running in the guest
+#   10000-10002  Azurite (blob, queue and table storage), only with --expose-azurite
+#   8080         Strata, only with --expose-strata
+#   11434        Ollama, only with --expose-ollama
+#   --forward-port ports, forwarded -R to the same port (e.g. 64342 for the IDE's MCP server)
+#   --forward-guest-port ports, forwarded -L to the same port on the host's 127.0.0.1
+#   (e.g. 8081 to reach Octopus running in the guest)
+# Ports forwarded on request: host ports (-R) from --expose-azurite (Azurite's),
+# --expose-strata (Strata's), --expose-ollama (Ollama's) and --forward-port, guest ports (-L) from --forward-guest-port. A port that is already
+# forwarded in the same direction is skipped, since ssh would only warn that the second
+# forward failed. Expanded with ${...+...} so an empty list is safe under macOS's bash 3.2.
+if [ "$expose_azurite" = 1 ]; then
+  forward_ports+=(10000 10001 10002)
+fi
+if [ "$expose_strata" = 1 ]; then
+  forward_ports+=(8080)
+fi
+if [ "$expose_ollama" = 1 ]; then
+  forward_ports+=(11434)
+fi
+extra_forwards=()
+seen_ports=" "
+shown_ports=
+for port in ${forward_ports[@]+"${forward_ports[@]}"}; do
+  case $seen_ports in *" $port "*) continue ;; esac
+  seen_ports="$seen_ports$port "
+  shown_ports="$shown_ports $port"
+  extra_forwards+=(-R "$port:127.0.0.1:$port")
+done
+[ -z "$shown_ports" ] || echo "Host ports forwarded to the guest:$shown_ports"
+seen_ports="  "
+shown_ports=
+for port in ${forward_guest_ports[@]+"${forward_guest_ports[@]}"}; do
+  case $seen_ports in *" $port "*) continue ;; esac
+  seen_ports="$seen_ports$port "
+  shown_ports="$shown_ports $port"
+  extra_forwards+=(-L "127.0.0.1:$port:127.0.0.1:$port")
+done
+[ -z "$shown_ports" ] || echo "Guest ports forwarded to the host:$shown_ports"
+
 vagrant ssh -c "$launch_cmd" -- -t \
-  -R 64342:127.0.0.1:64342 \
-  -R 11434:127.0.0.1:11434 \
-  -L *:8081:127.0.0.1:8081 \
-  -R 10000:127.0.0.1:10000 \
-  -R 10001:127.0.0.1:10001 \
-  -R 10002:127.0.0.1:10002 \
-  -R 8080:127.0.0.1:8080
+  ${extra_forwards[@]+"${extra_forwards[@]}"}
 status=$?
 
 # The run ends with a "result" event, the only one with a top-level usage object: the

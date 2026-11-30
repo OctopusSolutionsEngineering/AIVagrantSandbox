@@ -123,6 +123,9 @@ Both accept the same network options as the QWEN scripts:
 | --- | --- | --- |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
 | `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy |
+| `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
+| `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
+| `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
 
 The allowlist defaults to the endpoints Claude Code itself uses, so with
 `--disable-external-access` it keeps working out of the box:
@@ -163,6 +166,11 @@ Both scripts accept optional override arguments that update the agent's configur
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, in addition to the default `octopus.com` and `octopus.app` (see below) |
 | `--disable-external-access` | flag | Block the agent's network access except loopback and the proxy (see below) |
+| `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
+| `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
+| `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |
+| `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
+| `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
 
 ```bash
 # Launch with a specific model and reasoning effort
@@ -222,7 +230,7 @@ Nothing the guest needs while external access is off is forwarded, since the `-R
 go through sshd over loopback. The chain is installed and removed together with the rest.
 
 Because only loopback is allowed, an `--ollama-host` pointing at another machine will be
-unreachable; leave Ollama on the host's localhost via the `11434` forward instead. Concurrent
+unreachable; leave Ollama on the host's localhost and pass `--expose-ollama` instead. Concurrent
 sessions share the rules and the allowlist: the first one to exit lifts the rules for the
 others, and the last one to start sets the allowlist for all of them.
 

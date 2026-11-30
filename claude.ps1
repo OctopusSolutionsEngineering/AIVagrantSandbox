@@ -8,7 +8,31 @@ if (-not $env:VAGRANT_DOTFILE_PATH) { $env:VAGRANT_DOTFILE_PATH = Join-Path $HOM
 # agent then needs the Anthropic API among the allowed domains to work at all. Both are
 # handled in the guest by agent-session; see the Vagrantfile. The allowlist starts out as
 # the domains Claude Code itself needs; --allow-domain adds to it.
+# --expose-azurite forwards the Azurite emulator's ports on the host (10000-10002: blob,
+# queue and table storage) into the guest; they are not forwarded otherwise.
 $disableExternalAccess = $false
+$exposeAzurite = $false
+
+# Host ports to forward into the guest, from each --forward-port (repeatable; a value may
+# also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
+# host's loopback is reachable on the same port on the guest's.
+$forwardPorts = @()
+# Guest ports to forward to the host, from each --forward-guest-port (same format). Each
+# becomes -L 127.0.0.1:PORT:127.0.0.1:PORT, so a service on the guest's loopback is
+# reachable on the same port on the host's loopback (and not from other machines).
+$forwardGuestPorts = @()
+function Add-ForwardPorts([string] $flag, [string] $value) {
+    foreach ($p in $value.Split(',')) {
+        $p = $p.Trim()
+        if ($p -eq '') { continue }
+        if ($p -notmatch '^[0-9]{1,5}$' -or [int] $p -lt 1 -or [int] $p -gt 65535) {
+            [Console]::Error.WriteLine("claude.ps1: ${flag}: '$p' is not a port number (1-65535)")
+            exit 1
+        }
+        if ($flag -eq '--forward-port') { $script:forwardPorts += [int] $p }
+        else { $script:forwardGuestPorts += [int] $p }
+    }
+}
 # anthropic.com and its subdomains cover the API (api.), login (console.), telemetry
 # (statsig.) and MCP connectors configured on claude.ai (mcp-proxy.); platform.claude.com
 # and claude.ai cover login too; octopus.com and octopus.app (Octopus Cloud instances)
@@ -22,6 +46,18 @@ while ($i -lt $args.Count) {
         $disableExternalAccess = $true
         $i += 1
     }
+    elseif ($arg -eq '--expose-azurite') {
+        $exposeAzurite = $true
+        $i += 1
+    }
+    elseif ($arg -eq '--forward-port' -or $arg -eq '--forward-guest-port') {
+        if ($i + 1 -ge $args.Count) {
+            [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
+            exit 1
+        }
+        Add-ForwardPorts $arg ([string] $args[$i + 1])
+        $i += 2
+    }
     elseif ($arg -eq '--allow-domain') {
         if ($i + 1 -ge $args.Count) {
             [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
@@ -31,7 +67,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN or --disable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --disable-external-access)")
         exit 1
     }
 }
@@ -126,9 +162,32 @@ if ($allowDomains.Count -gt 0) {
     }
 }
 
+# Ports forwarded on request: host ports (-R) from --expose-azurite (Azurite's) and
+# --forward-port, guest ports (-L) from --forward-guest-port. A port that is already
+# forwarded in the same direction is skipped, since ssh would only warn that the second
+# forward failed. An empty array splats to no arguments.
+if ($exposeAzurite) { $forwardPorts += @(10000, 10001, 10002) }
+$extraForwards = @()
+$seenPorts = @(64518)
+$shownPorts = @()
+foreach ($port in $forwardPorts) {
+    if ($seenPorts -contains $port) { continue }
+    $seenPorts += $port
+    $shownPorts += $port
+    $extraForwards += @('-R', "${port}:127.0.0.1:${port}")
+}
+if ($shownPorts.Count -gt 0) { Write-Host "Host ports forwarded to the guest: $($shownPorts -join ' ')" }
+$seenPorts = @()
+$shownPorts = @()
+foreach ($port in $forwardGuestPorts) {
+    if ($seenPorts -contains $port) { continue }
+    $seenPorts += $port
+    $shownPorts += $port
+    $extraForwards += @('-L', "127.0.0.1:${port}:127.0.0.1:${port}")
+}
+if ($shownPorts.Count -gt 0) { Write-Host "Guest ports forwarded to the host: $($shownPorts -join ' ')" }
+
 vagrant ssh -c "exec sudo /usr/local/sbin/agent-session$sessionArgs -- claude-agent --dir $startRelQ" -- -t `
   -R 64518:127.0.0.1:64518 `
-  -R 10000:127.0.0.1:10000 `
-  -R 10001:127.0.0.1:10001 `
-  -R 10002:127.0.0.1:10002
+  @extraForwards
 exit $LASTEXITCODE
