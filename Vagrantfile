@@ -1269,6 +1269,7 @@ UNIT
 set -euo pipefail
 
 proxy_user=#{AGENT_PROXY_USER}
+agent_user=#{AGENT_USER}
 proxy_port=#{AGENT_PROXY_PORT}
 dns_port=#{AGENT_PROXY_DNS_PORT}
 chain=AGENT_NO_EXTERNAL
@@ -1378,6 +1379,12 @@ install_firewall() {
     command -v $ipt >/dev/null 2>&1 || { echo "agent-session: $ipt is not installed" >&2; exit 1; }
     rule $ipt -N $chain
     rule $ipt -A $chain -o lo -j ACCEPT
+    # Before the ESTABLISHED rule: a connection the agent account opened before the rules
+    # went in (from an earlier session without this flag, kept by a process left running in
+    # the background) would otherwise stay usable, and a tunnel over it reaches anywhere.
+    # The agent has no legitimate off-guest traffic while the rules are up, since the proxy
+    # and the forwarded ports are all on loopback.
+    rule $ipt -A $chain -m owner --uid-owner $agent_user -j REJECT
     rule $ipt -A $chain -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     rule $ipt -A $chain -m owner --uid-owner 0 -j ACCEPT
     rule $ipt -A $chain -m owner --uid-owner vagrant -j ACCEPT
