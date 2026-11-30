@@ -122,6 +122,7 @@ Both accept the same network options as the QWEN scripts:
 | Argument | Type | Description |
 | --- | --- | --- |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
+| `--model NAME` | string | Override the model for this session (`claude --model NAME`): an alias such as `opus` or `sonnet`, or a full model ID such as `claude-opus-5-5` |
 | `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`claude -p`), print the result and exit |
 | `--stream` | flag | With `--prompt`, show the output as it is generated |
 | `--token-usage` | flag | With `--stream`, save the run's token counts to `tokenusage.json` in the directory the script was called from |

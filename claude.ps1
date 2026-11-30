@@ -19,6 +19,11 @@ $exposeAzurite = $false
 # prompt was given; '' is a given, empty one.
 $prompt = $null
 
+# --model NAME overrides the model Claude Code would otherwise use, for this session only
+# (`claude --model NAME`). NAME is anything claude accepts: an alias such as opus or
+# sonnet, or a full model ID. Left alone when not passed, or passed empty.
+$model = ''
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when claude finishes. See where $launchCmd is built below.
 $stream = $false
@@ -89,6 +94,14 @@ while ($i -lt $args.Count) {
         $prompt = [string] $args[$i + 1]
         $i += 2
     }
+    elseif ($arg -eq '--model') {
+        if ($i + 1 -ge $args.Count) {
+            [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
+            exit 1
+        }
+        $model = [string] $args[$i + 1]
+        $i += 2
+    }
     elseif ($arg -eq '--allow-domain') {
         if ($i + 1 -ge $args.Count) {
             [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
@@ -98,7 +111,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -229,8 +242,12 @@ foreach ($port in $forwardGuestPorts) {
 if ($shownPorts.Count -gt 0) { Write-Host "Guest ports forwarded to the host: $($shownPorts -join ' ')" }
 
 # Everything after --dir is passed by the guest launcher straight through to claude, so a
-# prompt becomes `claude -p PROMPT`. Quoted because the guest shell re-parses the command.
+# prompt becomes `claude -p PROMPT` and a model `claude --model NAME`. Quoted because the guest shell re-parses the command.
 $agentArgs = "--dir $startRelQ"
+if ($model -ne '') {
+    Write-Host "Model: $model"
+    $agentArgs += ' --model ' + (ConvertTo-ShellQuoted $model)
+}
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
 }

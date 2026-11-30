@@ -20,6 +20,11 @@ expose_azurite=0
 prompt=
 have_prompt=0
 
+# --model NAME overrides the model Claude Code would otherwise use, for this session only
+# (`claude --model NAME`). NAME is anything claude accepts: an alias such as opus or
+# sonnet, or a full model ID. Left alone when not passed, or passed empty.
+model=
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when claude finishes. See where launch_cmd is built below.
 stream=0
@@ -94,8 +99,13 @@ while [ $# -gt 0 ]; do
       have_prompt=1
       shift 2
       ;;
+    --model)
+      [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
+      model=$2
+      shift 2
+      ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -207,9 +217,13 @@ done
 [ -z "$shown_ports" ] || echo "Guest ports forwarded to the host:$shown_ports"
 
 # Everything after --dir is passed by the guest launcher straight through to claude, so a
-# prompt becomes `claude -p PROMPT`. Quoted for the same reason as the start directory:
+# prompt becomes `claude -p PROMPT` and a model `claude --model NAME`. Quoted for the same reason as the start directory:
 # the guest shell re-parses the command string.
 agent_args="--dir $start_rel_q"
+if [ -n "$model" ]; then
+  echo "Model: $model"
+  agent_args="$agent_args --model $(printf '%q' "$model")"
+fi
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"
 fi
