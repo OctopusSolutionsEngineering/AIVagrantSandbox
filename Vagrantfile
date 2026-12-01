@@ -71,9 +71,16 @@ PWSH_VERSION = "7.6.4"
 # version, so a reprovision picks up the latest patch of the same major release.
 DOTNET_CHANNEL = "10.0"
 
-# The Node.js major release, from NodeSource's apt repository for that release. A major
-# rather than "LTS", which moves to the next major each October, so apt upgrades stay
-# within it and pick up its patches; bump this to move to the next one.
+# nvm, the Node.js version manager, installed for the agent account and the only source of
+# Node.js in the guest. Pinned to a release tag and cloned rather than run through its
+# install script, which would also edit ~/.bashrc (and Ubuntu's stock .bashrc returns
+# early for the non-interactive login shells the launchers start, so the line it adds
+# would never run). Bump this to upgrade.
+NVM_VERSION = "v0.40.3"
+
+# The Node.js major release nvm installs and makes the agent's default. A major rather
+# than "lts/*", which moves to the next major each October, so a reprovision picks up the
+# latest patch of the same release; bump this to move to the next one.
 NODE_MAJOR = "24"
 
 # The Kubernetes minor release kubectl is installed from. pkgs.k8s.io publishes one apt
@@ -945,15 +952,41 @@ PROFILE
     chown root:root /etc/profile.d/docker-rootless.sh
     chmod 644 /etc/profile.d/docker-rootless.sh
 
-    # The version is spelled out so that a box provisioned from an earlier, newer major
-    # (setup_lts.x used to be followed here) is moved back to this one: apt would
-    # otherwise keep the newer package it already has. --allow-downgrades covers that case.
-    curl -fsSL https://deb.nodesource.com/setup_#{NODE_MAJOR}.x | bash -
-    apt-get install -y --allow-downgrades "nodejs=#{NODE_MAJOR}.*"
-    node --version | grep -q "^v#{NODE_MAJOR}[.]" \
-      || { echo "expected Node.js #{NODE_MAJOR}, got $(node --version)" >&2; exit 1; }
+    # Node.js comes from nvm alone. nvm lives in the agent's own ~/.nvm, so the agent can
+    # install and switch Node.js versions without root. A reprovision moves an existing
+    # checkout to NVM_VERSION rather than cloning again. The inner shell runs without
+    # `set -e`, which nvm.sh is not written for, so each step that must succeed says so.
+    sudo -u #{AGENT_USER} -H bash <<'NVM'
+export NVM_DIR="$HOME/.nvm"
+if [ -d "$NVM_DIR/.git" ]; then
+  git -C "$NVM_DIR" fetch --quiet --tags origin || exit 1
+else
+  git clone --quiet https://github.com/nvm-sh/nvm.git "$NVM_DIR" || exit 1
+fi
+git -C "$NVM_DIR" -c advice.detachedHead=false checkout --quiet "#{NVM_VERSION}" || exit 1
+. "$NVM_DIR/nvm.sh" || exit 1
+nvm install "#{NODE_MAJOR}" || exit 1
+nvm alias default "#{NODE_MAJOR}" || exit 1
+node --version | grep -q "^v#{NODE_MAJOR}[.]" \
+  || { echo "expected Node.js #{NODE_MAJOR}, got $(node --version)" >&2; exit 1; }
+NVM
 
-    npm install -g @anthropic-ai/claude-code
+    # Login shells, which is what the agent launchers start, load nvm and so get its
+    # default Node.js on PATH. Only for the agent account: nothing else has a ~/.nvm.
+    cat > /etc/profile.d/nvm.sh <<'PROFILE'
+if [ "$(id -u)" = "#{AGENT_UID}" ] && [ -s "$HOME/.nvm/nvm.sh" ]; then
+  export NVM_DIR="$HOME/.nvm"
+  . "$NVM_DIR/nvm.sh"
+  [ -s "$NVM_DIR/bash_completion" ] && [ -n "$BASH_VERSION" ] && . "$NVM_DIR/bash_completion"
+fi
+PROFILE
+    chown root:root /etc/profile.d/nvm.sh
+    chmod 644 /etc/profile.d/nvm.sh
+
+    # Claude Code is installed into the agent's default nvm Node.js, which is where the
+    # launcher's login shell finds `claude`. Global packages are per Node.js version under
+    # nvm, so moving the default to another version needs Claude Code installed there too.
+    sudo -u #{AGENT_USER} -H bash -lc 'npm install -g @anthropic-ai/claude-code'
 
     # Plugins. The marketplace and the enabled flag are declared in the root-owned
     # settings.json above, so the agent cannot switch them off; these commands only
@@ -961,8 +994,8 @@ PROFILE
     # The CLI rewrites settings.json by replacing the file, which would leave it owned
     # by the agent, so ownership and mode are put back afterwards.
     ( cd #{AGENT_HOME} &&
-      sudo -u #{AGENT_USER} -H claude plugin marketplace add dotnet/skills &&
-      sudo -u #{AGENT_USER} -H claude plugin install dotnet-test@dotnet-agent-skills )
+      sudo -u #{AGENT_USER} -H bash -lc 'claude plugin marketplace add dotnet/skills' &&
+      sudo -u #{AGENT_USER} -H bash -lc 'claude plugin install dotnet-test@dotnet-agent-skills' )
     chown root:root #{AGENT_HOME}/.claude/settings.json
     chmod 444 #{AGENT_HOME}/.claude/settings.json
 
@@ -976,9 +1009,13 @@ PROFILE
     # ones agent browser tooling (Playwright MCP and the like) looks for. The system
     # libraries are installed as root; the browser goes into the agent account's own
     # ~/.cache/ms-playwright, where Playwright expects to find it. Optional, like Qwen.
+    #
+    # Root has no Node.js of its own, so install-deps runs on the agent's nvm one, with
+    # that version's bin directory put on root's PATH for this one command.
     ( cd #{AGENT_HOME} &&
-      npx -y playwright install-deps chromium &&
-      sudo -u #{AGENT_USER} -H npx -y playwright install chromium ) \\
+      NODE_BIN_DIR=$(sudo -u #{AGENT_USER} -H bash -lc 'dirname "$(command -v node)"') &&
+      PATH="$NODE_BIN_DIR:$PATH" npx -y playwright install-deps chromium &&
+      sudo -u #{AGENT_USER} -H bash -lc 'npx -y playwright install chromium' ) \\
       || echo "WARNING: Chromium installation failed; continuing without it" >&2
 
     # Playwright keeps each build in a versioned directory (chrome-linux64 on amd64,

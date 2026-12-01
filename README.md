@@ -152,7 +152,7 @@ Update Claude Code with:
 
 ```bash
 vagrant ssh
-sudo npm update -g @anthropic-ai/claude-code
+sudo -u claude -H bash -lc 'npm update -g @anthropic-ai/claude-code'
 ```
 
 # Running QWEN
