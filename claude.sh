@@ -279,17 +279,21 @@ status=$?
 # The run ends with a "result" event, the only one with a top-level usage object. Claude
 # reports fresh, cache-write and cache-read input separately and gives no total, so the
 # counts are converted to qwen.sh's form: input_tokens covers all input, cached included,
-# and total_tokens is input plus output. cache_creation_input_tokens is kept as well. A
-# second connection pulls the usage out of the copy tee kept and deletes the copy. The
-# filter is shipped base64-encoded, like the stream filter.
+# and total_tokens is input plus output. cache_creation_input_tokens is kept as well, and
+# so is the event's total_cost_usd: claude's own estimate of the session's cost in US
+# dollars at list price (not billing data, and not what a subscription pays), left out
+# when the event has none. A second connection pulls the usage out of the copy tee kept
+# and deletes the copy. The filter is shipped base64-encoded, like the stream filter.
 if [ "$token_usage" = 1 ]; then
   usage_file=$start_dir/tokenusage.json
-  usage_filter='[inputs | fromjson? | .usage? // empty] | last // empty
+  usage_filter='[inputs | fromjson? | select(.usage? != null)] | last // empty
+| .total_cost_usd as $cost | .usage
 | ((.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)) as $in
 | {input_tokens: $in, output_tokens: (.output_tokens // 0),
    cache_read_input_tokens: (.cache_read_input_tokens // 0),
    cache_creation_input_tokens: (.cache_creation_input_tokens // 0),
-   total_tokens: ($in + (.output_tokens // 0))}'
+   total_tokens: ($in + (.output_tokens // 0))}
+| if $cost != null then . + {total_cost_usd: $cost} else . end'
   usage_filter_b64=$(printf '%s' "$usage_filter" | base64 | tr -d '\n')
   usage=$(vagrant ssh --no-tty -c "jq -nR \"\$(echo $usage_filter_b64 | base64 -d)\" $raw_events; rm -f $raw_events" < /dev/null)
   if [ -n "$usage" ]; then
