@@ -123,6 +123,7 @@ Both accept the same network options as the QWEN scripts:
 | --- | --- | --- |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
 | `--model NAME` | string | Override the model for this session (`claude --model NAME`): an alias such as `opus` or `sonnet`, or a full model ID such as `claude-opus-5-5` |
+| `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`claude --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
 | `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`claude -p`), print the result and exit |
 | `--stream` | flag | With `--prompt`, show the output as it is generated |
 | `--token-usage` | flag | With `--stream`, save the run's token counts to `tokenusage.json` in the directory the script was called from, along with `total_cost_usd`: Claude's own estimate of the session's cost in US dollars at list price (not billing data, and not what a subscription pays) |

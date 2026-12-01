@@ -25,6 +25,13 @@ have_prompt=0
 # sonnet, or a full model ID. Left alone when not passed, or passed empty.
 model=
 
+# --resume [SESSION] resumes an earlier conversation (`claude --resume`). With a session
+# ID (or name) it goes straight to that one; without, claude shows its picker of the
+# project's past sessions, which needs an interactive session. The value is optional, so
+# the next argument is only taken as one when it does not start with "-".
+resume=0
+resume_session=
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when claude finishes. See where launch_cmd is built below.
 stream=0
@@ -104,8 +111,17 @@ while [ $# -gt 0 ]; do
       model=$2
       shift 2
       ;;
+    --resume | -r)
+      resume=1
+      if [ $# -ge 2 ] && [ -n "$2" ] && [[ $2 != -* ]]; then
+        resume_session=$2
+        shift 2
+      else
+        shift
+      fi
+      ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -113,6 +129,11 @@ done
 
 if [ "$stream" = 1 ] && [ "$have_prompt" = 0 ]; then
   echo "claude.sh: --stream only applies to a non-interactive run, so it needs --prompt" >&2
+  exit 1
+fi
+
+if [ "$resume" = 1 ] && [ -z "$resume_session" ] && [ "$have_prompt" = 1 ]; then
+  echo "claude.sh: --resume without a session ID opens claude's session picker, which a --prompt run has no terminal for; pass the session ID" >&2
   exit 1
 fi
 
@@ -217,12 +238,21 @@ done
 [ -z "$shown_ports" ] || echo "Guest ports forwarded to the host:$shown_ports"
 
 # Everything after --dir is passed by the guest launcher straight through to claude, so a
-# prompt becomes `claude -p PROMPT` and a model `claude --model NAME`. Quoted for the same reason as the start directory:
+# prompt becomes `claude -p PROMPT`, a model `claude --model NAME` and a resume
+# `claude --resume [SESSION]`. Quoted for the same reason as the start directory:
 # the guest shell re-parses the command string.
 agent_args="--dir $start_rel_q"
 if [ -n "$model" ]; then
   echo "Model: $model"
   agent_args="$agent_args --model $(printf '%q' "$model")"
+fi
+if [ "$resume" = 1 ]; then
+  if [ -n "$resume_session" ]; then
+    echo "Resuming session: $resume_session"
+    agent_args="$agent_args --resume $(printf '%q' "$resume_session")"
+  else
+    agent_args="$agent_args --resume"
+  fi
 fi
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"

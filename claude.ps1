@@ -24,6 +24,13 @@ $prompt = $null
 # sonnet, or a full model ID. Left alone when not passed, or passed empty.
 $model = ''
 
+# --resume [SESSION] resumes an earlier conversation (`claude --resume`). With a session
+# ID (or name) it goes straight to that one; without, claude shows its picker of the
+# project's past sessions, which needs an interactive session. The value is optional, so
+# the next argument is only taken as one when it does not start with "-".
+$resume = $false
+$resumeSession = ''
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when claude finishes. See where $launchCmd is built below.
 $stream = $false
@@ -102,6 +109,17 @@ while ($i -lt $args.Count) {
         $model = [string] $args[$i + 1]
         $i += 2
     }
+    elseif ($arg -eq '--resume' -or $arg -eq '-r') {
+        $resume = $true
+        $next = if ($i + 1 -lt $args.Count) { [string] $args[$i + 1] } else { '' }
+        if ($next -ne '' -and -not $next.StartsWith('-')) {
+            $resumeSession = $next
+            $i += 2
+        }
+        else {
+            $i += 1
+        }
+    }
     elseif ($arg -eq '--allow-domain') {
         if ($i + 1 -ge $args.Count) {
             [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
@@ -111,13 +129,18 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
 
 if ($stream -and $null -eq $prompt) {
     [Console]::Error.WriteLine('claude.ps1: --stream only applies to a non-interactive run, so it needs --prompt')
+    exit 1
+}
+
+if ($resume -and $resumeSession -eq '' -and $null -ne $prompt) {
+    [Console]::Error.WriteLine("claude.ps1: --resume without a session ID opens claude's session picker, which a --prompt run has no terminal for; pass the session ID")
     exit 1
 }
 
@@ -242,11 +265,21 @@ foreach ($port in $forwardGuestPorts) {
 if ($shownPorts.Count -gt 0) { Write-Host "Guest ports forwarded to the host: $($shownPorts -join ' ')" }
 
 # Everything after --dir is passed by the guest launcher straight through to claude, so a
-# prompt becomes `claude -p PROMPT` and a model `claude --model NAME`. Quoted because the guest shell re-parses the command.
+# prompt becomes `claude -p PROMPT`, a model `claude --model NAME` and a resume
+# `claude --resume [SESSION]`. Quoted because the guest shell re-parses the command.
 $agentArgs = "--dir $startRelQ"
 if ($model -ne '') {
     Write-Host "Model: $model"
     $agentArgs += ' --model ' + (ConvertTo-ShellQuoted $model)
+}
+if ($resume) {
+    if ($resumeSession -ne '') {
+        Write-Host "Resuming session: $resumeSession"
+        $agentArgs += ' --resume ' + (ConvertTo-ShellQuoted $resumeSession)
+    }
+    else {
+        $agentArgs += ' --resume'
+    }
 }
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
