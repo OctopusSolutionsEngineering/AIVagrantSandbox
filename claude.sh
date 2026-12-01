@@ -32,6 +32,11 @@ model=
 resume=0
 resume_session=
 
+# With --capture-session, the ID of the session is saved to session.json in the directory
+# this script was called from when claude exits, as {"session": {"id": "<id>"}}, so that a
+# later run can pick it up again with --resume. See the end of this script.
+capture_session=0
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when claude finishes. See where launch_cmd is built below.
 stream=0
@@ -100,6 +105,10 @@ while [ $# -gt 0 ]; do
       token_usage=1
       shift
       ;;
+    --capture-session)
+      capture_session=1
+      shift
+      ;;
     --prompt | -p)
       [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
       prompt=$2
@@ -121,7 +130,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -257,6 +266,15 @@ fi
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"
 fi
+# A new session is given its ID up front (`claude --session-id`), so it is known exactly.
+# A resumed one keeps the ID it already had, which the host cannot know when --resume was
+# given a session name or none at all, so that one is looked up when the run is over.
+# Lowercased because macOS's uuidgen prints upper case.
+session_id=
+if [ "$capture_session" = 1 ] && [ "$resume" = 0 ]; then
+  session_id=$( (uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid) | tr '[:upper:]' '[:lower:]')
+  agent_args="$agent_args --session-id $session_id"
+fi
 # claude only emits stream-json from a -p run with --verbose.
 if [ "$stream" = 1 ]; then
   agent_args="$agent_args --output-format stream-json --verbose --include-partial-messages"
@@ -292,6 +310,10 @@ else empty end'
   fi
   launch_cmd="set -o pipefail; ${launch_cmd#exec }$tee_part | jq -Rrj --unbuffered \"\$(echo $stream_filter_b64 | base64 -d)\""
 fi
+
+# Transcripts the run writes are newer than this, give or take clock drift between the
+# host and the guest, which the few seconds of slack cover.
+session_since=$(( $(date +%s) - 5 ))
 
 # An interactive session gets a terminal (-t). A --prompt run gets none (-T) and reads
 # stdin from /dev/null: `claude -p` otherwise waits for piped input whenever stdin is not
@@ -330,6 +352,35 @@ if [ "$token_usage" = 1 ]; then
     printf '%s\n' "$usage" > "$usage_file" && echo "Token usage saved to $usage_file" >&2
   else
     echo "claude.sh: the run reported no token usage, so $usage_file was not written" >&2
+  fi
+fi
+
+# Claude keeps each session's transcript in ~/.claude/projects/<dir>/<session ID>.jsonl in
+# the guest, where <dir> is the session's working directory with every character other
+# than a letter or digit replaced by "-". A new session's ID is reported only once its
+# transcript exists, since claude does not save a session that was left without a single
+# message; for a resumed one, the ID is that of the newest transcript the run wrote to. The
+# agent account's home is not readable by vagrant, hence the sudo. The lookup is shipped
+# base64-encoded, like the jq filters, and its arguments are quoted for the guest shell.
+if [ "$capture_session" = 1 ]; then
+  session_file=$start_dir/session.json
+  if [ "$start_rel" = . ]; then guest_dir=/home/claude/Code; else guest_dir=/home/claude/Code/$start_rel; fi
+  read -r -d '' session_lookup <<'LOOKUP' || true
+enc=$(printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g')
+dir=/home/claude/.claude/projects/$enc
+if [ -n "$2" ]; then
+  sudo -u claude test -f "$dir/$2.jsonl" && printf '%s\n' "$2"
+else
+  sudo -u claude find "$dir" -maxdepth 1 -name '*.jsonl' -newermt "@$3" -printf '%T@ %f\n' 2>/dev/null \
+    | sort -n | tail -n 1 | sed 's/^[^ ]* //; s/[.]jsonl$//'
+fi
+LOOKUP
+  session_lookup_b64=$(printf '%s' "$session_lookup" | base64 | tr -d '\n')
+  captured=$(vagrant ssh --no-tty -c "bash -c \"\$(echo $session_lookup_b64 | base64 -d)\" session-lookup $(printf '%q' "$guest_dir") $(printf '%q' "$session_id") $session_since" < /dev/null | tr -d '\r')
+  if [[ $captured =~ ^[0-9a-fA-F-]{36}$ ]]; then
+    printf '{"session": {"id": "%s"}}\n' "$captured" > "$session_file" && echo "Session ID $captured saved to $session_file" >&2
+  else
+    echo "claude.sh: no session was saved by this run, so $session_file was not written" >&2
   fi
 fi
 

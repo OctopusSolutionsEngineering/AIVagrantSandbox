@@ -127,6 +127,7 @@ Both accept the same network options as the QWEN scripts:
 | `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`claude -p`), print the result and exit |
 | `--stream` | flag | With `--prompt`, show the output as it is generated |
 | `--token-usage` | flag | With `--stream`, save the run's token counts to `tokenusage.json` in the directory the script was called from, along with `total_cost_usd`: Claude's own estimate of the session's cost in US dollars at list price (not billing data, and not what a subscription pays) |
+| `--capture-session` | flag | When Claude exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |

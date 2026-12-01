@@ -31,6 +31,11 @@ $model = ''
 $resume = $false
 $resumeSession = ''
 
+# With --capture-session, the ID of the session is saved to session.json in the directory
+# this script was called from when claude exits, as {"session": {"id": "<id>"}}, so that a
+# later run can pick it up again with --resume. See claude.sh and the end of this script.
+$captureSession = $false
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when claude finishes. See where $launchCmd is built below.
 $stream = $false
@@ -93,6 +98,10 @@ while ($i -lt $args.Count) {
         $tokenUsage = $true
         $i += 1
     }
+    elseif ($arg -eq '--capture-session') {
+        $captureSession = $true
+        $i += 1
+    }
     elseif ($arg -eq '--prompt' -or $arg -eq '-p') {
         if ($i + 1 -ge $args.Count) {
             [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
@@ -129,7 +138,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -284,6 +293,13 @@ if ($resume) {
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
 }
+# A new session is given its ID up front (`claude --session-id`); a resumed one keeps its
+# own, which is looked up when the run is over. See claude.sh.
+$sessionId = ''
+if ($captureSession -and -not $resume) {
+    $sessionId = [guid]::NewGuid().ToString()
+    $agentArgs += " --session-id $sessionId"
+}
 # claude only emits stream-json from a -p run with --verbose.
 if ($stream) {
     $agentArgs += ' --output-format stream-json --verbose --include-partial-messages'
@@ -316,6 +332,9 @@ else empty end
     }
     $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '')$teePart | jq -Rrj --unbuffered `"`$(echo $streamFilterB64 | base64 -d)`""
 }
+
+# Transcripts the run writes are newer than this; the slack covers host/guest clock drift.
+$sessionSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 5
 
 # An interactive session gets a terminal (-t). A --prompt run gets none (-T) and empty
 # stdin: `claude -p` otherwise waits for piped input whenever stdin is not a terminal, as
@@ -359,6 +378,34 @@ if ($tokenUsage) {
     }
     else {
         [Console]::Error.WriteLine("claude.ps1: the run reported no token usage, so $usageFile was not written")
+    }
+}
+
+# The session's transcript is looked up in the guest and its ID saved only if it exists.
+# See claude.sh; the lookup must stay the same in both scripts.
+if ($captureSession) {
+    $sessionFile = Join-Path $startDir 'session.json'
+    $guestDir = if ($startRel -eq '.') { '/home/claude/Code' } else { "/home/claude/Code/$startRel" }
+    $sessionLookup = @'
+enc=$(printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g')
+dir=/home/claude/.claude/projects/$enc
+if [ -n "$2" ]; then
+  sudo -u claude test -f "$dir/$2.jsonl" && printf '%s\n' "$2"
+else
+  sudo -u claude find "$dir" -maxdepth 1 -name '*.jsonl' -newermt "@$3" -printf '%T@ %f\n' 2>/dev/null \
+    | sort -n | tail -n 1 | sed 's/^[^ ]* //; s/[.]jsonl$//'
+fi
+'@
+    $sessionLookup = $sessionLookup.Replace("`r`n", "`n").TrimEnd("`n")
+    $sessionLookupB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sessionLookup))
+    $captured = (($null | vagrant ssh --no-tty -c "bash -c `"`$(echo $sessionLookupB64 | base64 -d)`" session-lookup $(ConvertTo-ShellQuoted $guestDir) $(ConvertTo-ShellQuoted $sessionId) $sessionSince") -join '').Trim()
+    if ($captured -match '^[0-9a-fA-F-]{36}$') {
+        # Written without a byte-order mark, which Windows PowerShell's UTF8 encoding adds.
+        [IO.File]::WriteAllText($sessionFile, "{`"session`": {`"id`": `"$captured`"}}`n", (New-Object Text.UTF8Encoding $false))
+        [Console]::Error.WriteLine("Session ID $captured saved to $sessionFile")
+    }
+    else {
+        [Console]::Error.WriteLine("claude.ps1: no session was saved by this run, so $sessionFile was not written")
     }
 }
 
