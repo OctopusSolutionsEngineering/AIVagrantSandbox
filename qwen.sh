@@ -31,6 +31,11 @@ stream=0
 # tokenusage.json in the directory this script was called from.
 token_usage=0
 
+# With --capture-output, the final result of a --prompt run (the text of qwen's last reply,
+# without its thinking or tool calls) is saved to output.txt in the directory this script
+# was called from. See the end of this script.
+capture_output=0
+
 # With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
 # reach the host services it is given.
@@ -84,6 +89,10 @@ while [ $# -gt 0 ]; do
          token_usage=1
          shift
           ;;
+      --capture-output)
+         capture_output=1
+         shift
+          ;;
       --expose-azurite)
          expose_azurite=1
          shift
@@ -114,7 +123,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -127,6 +136,11 @@ fi
 
 if [ "$token_usage" = 1 ] && [ "$stream" = 0 ]; then
   echo "qwen.sh: --token-usage reads the token counts from the event stream, so it needs --stream" >&2
+  exit 1
+fi
+
+if [ "$capture_output" = 1 ] && [ "$have_prompt" = 0 ]; then
+  echo "qwen.sh: --capture-output saves the result of a non-interactive run, so it needs --prompt" >&2
   exit 1
 fi
 
@@ -201,8 +215,13 @@ agent_args="--dir $start_rel_q"
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"
 fi
+# --capture-output without --stream still needs the event stream, since the final result is
+# only marked out in its closing "result" event, so qwen emits it without the partial
+# messages; see where launch_cmd is built below for how it is shown.
 if [ "$stream" = 1 ]; then
   agent_args="$agent_args --output-format stream-json --include-partial-messages"
+elif [ "$capture_output" = 1 ]; then
+  agent_args="$agent_args --output-format stream-json"
 fi
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
@@ -293,13 +312,26 @@ elif .type == "result" and .is_error then
   "[error] \(.error.message)\n"
 else empty end'
   stream_filter_b64=$(printf '%s' "$stream_filter" | base64 | tr -d '\n')
-  # With --token-usage, tee keeps a copy of the raw events in the guest as they pass, to be
-  # read back once the session is over (see the end of this script). tee writes each line
-  # on as soon as it reads it, so the display streams just the same. /home/vagrant is mode
-  # 700, so the copy is out of the agent account's reach; the name is unique per run so
-  # that two sessions at once do not share a file.
+fi
+# --capture-output without --stream shows what text mode would: the main agent's text,
+# here a whole message at a time, and the error a failed run ends with, but no tool calls.
+if [ "$stream" = 0 ] && [ "$capture_output" = 1 ]; then
+  stream_filter='fromjson? |
+if .type == "assistant" and .parent_tool_use_id == null then
+  [.message.content[]? | select(.type == "text") | .text] | join("") | select(. != "") | . + "\n"
+elif .type == "result" and .is_error then
+  "[error] \(.error.message)\n"
+else empty end'
+  stream_filter_b64=$(printf '%s' "$stream_filter" | base64 | tr -d '\n')
+fi
+if [ "$stream" = 1 ] || [ "$capture_output" = 1 ]; then
+  # With --token-usage or --capture-output, tee keeps a copy of the raw events in the guest
+  # as they pass, to be read back once the session is over (see the end of this script).
+  # tee writes each line on as soon as it reads it, so the display streams just the same.
+  # /home/vagrant is mode 700, so the copy is out of the agent account's reach; the name is
+  # unique per run so that two sessions at once do not share a file.
   tee_part=
-  if [ "$token_usage" = 1 ]; then
+  if [ "$token_usage" = 1 ] || [ "$capture_output" = 1 ]; then
     raw_events=/home/vagrant/qwen-events-$$-$RANDOM.jsonl
     tee_part=" | tee $raw_events"
   fi
@@ -353,16 +385,36 @@ status=$?
 
 # The run ends with a "result" event, the only one with a top-level usage object: the
 # session's input, output, cached and total token counts. A second connection pulls it out
-# of the copy tee kept and deletes the copy. --no-tty keeps the output free of the \r\n
+# of the copy tee kept and deletes the copy, unless --capture-output still needs it. --no-tty keeps the output free of the \r\n
 # line endings and merged stderr a terminal would add, since it is going into a file.
 # The filter uses no double quotes, so that neither shell has to escape any.
 if [ "$token_usage" = 1 ]; then
   usage_file=$start_dir/tokenusage.json
-  usage=$(vagrant ssh --no-tty -c "jq -nR '[inputs | fromjson? | .usage? // empty] | last // empty' $raw_events; rm -f $raw_events")
+  usage_cleanup="; rm -f $raw_events"
+  [ "$capture_output" = 0 ] || usage_cleanup=
+  usage=$(vagrant ssh --no-tty -c "jq -nR '[inputs | fromjson? | .usage? // empty] | last // empty' $raw_events$usage_cleanup")
   if [ -n "$usage" ]; then
     printf '%s\n' "$usage" > "$usage_file" && echo "Token usage saved to $usage_file" >&2
   else
     echo "qwen.sh: the run reported no token usage, so $usage_file was not written" >&2
+  fi
+fi
+
+# The final output is the "result" field of the closing "result" event: the text of qwen's
+# last reply, without the thinking or the tool calls that led up to it. A failed run's
+# result event has none, and nothing is saved from a run that exited with an error. The
+# output comes back base64-encoded, so that it reaches the file byte for byte, and the copy
+# is deleted. The filter is shipped base64-encoded, like the stream filter.
+if [ "$capture_output" = 1 ]; then
+  output_file=$start_dir/output.txt
+  output_filter='[inputs | fromjson? | select(.type == "result")] | last // empty
+| select(.is_error | not) | .result // empty | select(. != "") | . + "\n"'
+  output_filter_b64=$(printf '%s' "$output_filter" | base64 | tr -d '\n')
+  output_b64=$(vagrant ssh --no-tty -c "jq -njR \"\$(echo $output_filter_b64 | base64 -d)\" $raw_events | base64 -w0; rm -f $raw_events" < /dev/null | tr -d '\r\n')
+  if [ "$status" = 0 ] && [ -n "$output_b64" ]; then
+    printf '%s' "$output_b64" | base64 --decode > "$output_file" && echo "Final output saved to $output_file" >&2
+  else
+    echo "qwen.sh: the run produced no final output, so $output_file was not written" >&2
   fi
 fi
 

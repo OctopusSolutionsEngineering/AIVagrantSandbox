@@ -45,6 +45,11 @@ $stream = $false
 # qwen.ps1 writes them.
 $tokenUsage = $false
 
+# With --capture-output, the final result of a --prompt run (the text of claude's last
+# reply, without its thinking or tool calls) is saved to output.txt in the directory this
+# script was called from. See claude.sh and the end of this script.
+$captureOutput = $false
+
 # Host ports to forward into the guest, from each --forward-port (repeatable; a value may
 # also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
 # host's loopback is reachable on the same port on the guest's.
@@ -102,6 +107,10 @@ while ($i -lt $args.Count) {
         $captureSession = $true
         $i += 1
     }
+    elseif ($arg -eq '--capture-output') {
+        $captureOutput = $true
+        $i += 1
+    }
     elseif ($arg -eq '--prompt' -or $arg -eq '-p') {
         if ($i + 1 -ge $args.Count) {
             [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
@@ -138,7 +147,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -155,6 +164,11 @@ if ($resume -and $resumeSession -eq '' -and $null -ne $prompt) {
 
 if ($tokenUsage -and -not $stream) {
     [Console]::Error.WriteLine('claude.ps1: --token-usage reads the token counts from the event stream, so it needs --stream')
+    exit 1
+}
+
+if ($captureOutput -and $null -eq $prompt) {
+    [Console]::Error.WriteLine('claude.ps1: --capture-output saves the result of a non-interactive run, so it needs --prompt')
     exit 1
 }
 
@@ -307,8 +321,13 @@ if ($stream) {
 $launchCmd = "exec sudo /usr/local/sbin/agent-session$sessionArgs -- claude-agent $agentArgs"
 
 # --stream turns claude's stream-json back into readable output with jq in the guest, and
-# --token-usage keeps a copy of the raw events there to read the usage from afterwards.
-# See claude.sh for the details; the filters must stay the same in both scripts.
+# --token-usage and --capture-output keep a copy of what claude prints there (the raw events
+# of a --stream run, the text of any other) to read back afterwards. See claude.sh for the
+# details; the filters must stay the same in both scripts.
+$guestCopy = ''
+if ($tokenUsage -or $captureOutput) {
+    $guestCopy = "/home/vagrant/claude-output-$([guid]::NewGuid().ToString('N'))"
+}
 if ($stream) {
     # Single-quoted so that PowerShell leaves jq's syntax alone.
     $streamFilter = @'
@@ -325,12 +344,12 @@ else empty end
 '@
     $streamFilter = $streamFilter.Replace("`r`n", "`n").TrimEnd("`n")
     $streamFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($streamFilter))
-    $teePart = ''
-    if ($tokenUsage) {
-        $rawEvents = "/home/vagrant/claude-events-$([guid]::NewGuid().ToString('N')).jsonl"
-        $teePart = " | tee $rawEvents"
-    }
+    $teePart = if ($guestCopy -ne '') { " | tee $guestCopy" } else { '' }
     $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '')$teePart | jq -Rrj --unbuffered `"`$(echo $streamFilterB64 | base64 -d)`""
+}
+elseif ($guestCopy -ne '') {
+    # In text mode claude prints nothing but the final result, so the copy is that result.
+    $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '') | tee $guestCopy"
 }
 
 # Transcripts the run writes are newer than this; the slack covers host/guest clock drift.
@@ -355,7 +374,7 @@ $status = $LASTEXITCODE
 # are converted to qwen.ps1's form (input_tokens covers all input, cached included, and
 # total_tokens is input plus output), and its total_cost_usd (claude's own estimate of the
 # session's cost at list price) is kept when present. A second connection pulls it out of
-# the copy tee kept and deletes the copy. See claude.sh.
+# the copy tee kept and deletes the copy, unless --capture-output still needs it. See claude.sh.
 if ($tokenUsage) {
     $usageFile = Join-Path $startDir 'tokenusage.json'
     $usageFilter = @'
@@ -370,7 +389,8 @@ if ($tokenUsage) {
 '@
     $usageFilter = $usageFilter.Replace("`r`n", "`n").TrimEnd("`n")
     $usageFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($usageFilter))
-    $usage = ($null | vagrant ssh --no-tty -c "jq -nR `"`$(echo $usageFilterB64 | base64 -d)`" $rawEvents; rm -f $rawEvents") -join "`n"
+    $usageCleanup = if ($captureOutput) { '' } else { "; rm -f $guestCopy" }
+    $usage = ($null | vagrant ssh --no-tty -c "jq -nR `"`$(echo $usageFilterB64 | base64 -d)`" $guestCopy$usageCleanup") -join "`n"
     if ($usage.Trim() -ne '') {
         # Written without a byte-order mark, which Windows PowerShell's UTF8 encoding adds.
         [IO.File]::WriteAllText($usageFile, "$usage`n", (New-Object Text.UTF8Encoding $false))
@@ -406,6 +426,34 @@ fi
     }
     else {
         [Console]::Error.WriteLine("claude.ps1: no session was saved by this run, so $sessionFile was not written")
+    }
+}
+
+# The final output is the result claude ends the run with, without its thinking or tool
+# calls: the whole copy in text mode, the closing "result" event's result from a --stream
+# run. It comes back base64-encoded so that it reaches the file byte for byte, and nothing is
+# saved from a run that failed. See claude.sh; the filter must stay the same in both scripts.
+if ($captureOutput) {
+    $outputFile = Join-Path $startDir 'output.txt'
+    if ($stream) {
+        $outputFilter = @'
+[inputs | fromjson? | select(.type == "result")] | last // empty
+| select(.is_error | not) | .result // empty | select(. != "") | . + "\n"
+'@
+        $outputFilter = $outputFilter.Replace("`r`n", "`n").TrimEnd("`n")
+        $outputFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($outputFilter))
+        $readOutput = "jq -njR `"`$(echo $outputFilterB64 | base64 -d)`" $guestCopy | base64 -w0"
+    }
+    else {
+        $readOutput = "base64 -w0 $guestCopy"
+    }
+    $outputB64 = (($null | vagrant ssh --no-tty -c "$readOutput; rm -f $guestCopy") -join '').Trim()
+    if ($status -eq 0 -and $outputB64 -ne '') {
+        [IO.File]::WriteAllBytes($outputFile, [Convert]::FromBase64String($outputB64))
+        [Console]::Error.WriteLine("Final output saved to $outputFile")
+    }
+    else {
+        [Console]::Error.WriteLine("claude.ps1: the run produced no final output, so $outputFile was not written")
     }
 }
 

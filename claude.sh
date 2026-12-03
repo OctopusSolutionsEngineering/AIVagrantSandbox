@@ -46,6 +46,11 @@ stream=0
 # writes them.
 token_usage=0
 
+# With --capture-output, the final result of a --prompt run (the text of claude's last
+# reply, without its thinking or tool calls) is saved to output.txt in the directory this
+# script was called from. See the end of this script.
+capture_output=0
+
 # Host ports to forward into the guest, from each --forward-port (repeatable; a value may
 # also be a comma-separated list). Each becomes -R PORT:127.0.0.1:PORT, so a service on the
 # host's loopback is reachable on the same port on the guest's.
@@ -109,6 +114,10 @@ while [ $# -gt 0 ]; do
       capture_session=1
       shift
       ;;
+    --capture-output)
+      capture_output=1
+      shift
+      ;;
     --prompt | -p)
       [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
       prompt=$2
@@ -130,7 +139,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -148,6 +157,11 @@ fi
 
 if [ "$token_usage" = 1 ] && [ "$stream" = 0 ]; then
   echo "claude.sh: --token-usage reads the token counts from the event stream, so it needs --stream" >&2
+  exit 1
+fi
+
+if [ "$capture_output" = 1 ] && [ "$have_prompt" = 0 ]; then
+  echo "claude.sh: --capture-output saves the result of a non-interactive run, so it needs --prompt" >&2
   exit 1
 fi
 
@@ -281,6 +295,15 @@ if [ "$stream" = 1 ]; then
 fi
 launch_cmd="exec sudo /usr/local/sbin/agent-session$session_args -- claude-agent $agent_args"
 
+# With --token-usage or --capture-output, tee keeps a copy of what claude prints in the
+# guest as it passes, to be read back once the session is over (see the end of this
+# script): the raw events of a --stream run, or the text of any other. /home/vagrant is
+# mode 700, so the copy is out of the agent account's reach; the name is unique per run.
+guest_copy=
+if [ "$token_usage" = 1 ] || [ "$capture_output" = 1 ]; then
+  guest_copy=/home/vagrant/claude-output-$$-$RANDOM
+fi
+
 # In text mode claude holds all of its output back until the run is over, so --stream has
 # it emit stream-json instead (the same event format qwen uses) and turns that back into
 # readable output with jq, which runs in the guest so that the host needs no jq of its own.
@@ -300,15 +323,12 @@ elif .type == "result" and .is_error then
   "[error] \(.result // .subtype)\n"
 else empty end'
   stream_filter_b64=$(printf '%s' "$stream_filter" | base64 | tr -d '\n')
-  # With --token-usage, tee keeps a copy of the raw events in the guest as they pass, to be
-  # read back once the session is over (see the end of this script). /home/vagrant is mode
-  # 700, so the copy is out of the agent account's reach; the name is unique per run.
   tee_part=
-  if [ "$token_usage" = 1 ]; then
-    raw_events=/home/vagrant/claude-events-$$-$RANDOM.jsonl
-    tee_part=" | tee $raw_events"
-  fi
+  [ -z "$guest_copy" ] || tee_part=" | tee $guest_copy"
   launch_cmd="set -o pipefail; ${launch_cmd#exec }$tee_part | jq -Rrj --unbuffered \"\$(echo $stream_filter_b64 | base64 -d)\""
+elif [ -n "$guest_copy" ]; then
+  # In text mode claude prints nothing but the final result, so the copy is that result.
+  launch_cmd="set -o pipefail; ${launch_cmd#exec } | tee $guest_copy"
 fi
 
 # Transcripts the run writes are newer than this, give or take clock drift between the
@@ -335,7 +355,8 @@ status=$?
 # so is the event's total_cost_usd: claude's own estimate of the session's cost in US
 # dollars at list price (not billing data, and not what a subscription pays), left out
 # when the event has none. A second connection pulls the usage out of the copy tee kept
-# and deletes the copy. The filter is shipped base64-encoded, like the stream filter.
+# and deletes the copy, unless --capture-output still needs it. The filter is shipped
+# base64-encoded, like the stream filter.
 if [ "$token_usage" = 1 ]; then
   usage_file=$start_dir/tokenusage.json
   usage_filter='[inputs | fromjson? | select(.usage? != null)] | last // empty
@@ -347,7 +368,9 @@ if [ "$token_usage" = 1 ]; then
    total_tokens: ($in + (.output_tokens // 0))}
 | if $cost != null then . + {total_cost_usd: $cost} else . end'
   usage_filter_b64=$(printf '%s' "$usage_filter" | base64 | tr -d '\n')
-  usage=$(vagrant ssh --no-tty -c "jq -nR \"\$(echo $usage_filter_b64 | base64 -d)\" $raw_events; rm -f $raw_events" < /dev/null)
+  usage_cleanup="; rm -f $guest_copy"
+  [ "$capture_output" = 0 ] || usage_cleanup=
+  usage=$(vagrant ssh --no-tty -c "jq -nR \"\$(echo $usage_filter_b64 | base64 -d)\" $guest_copy$usage_cleanup" < /dev/null)
   if [ -n "$usage" ]; then
     printf '%s\n' "$usage" > "$usage_file" && echo "Token usage saved to $usage_file" >&2
   else
@@ -381,6 +404,30 @@ LOOKUP
     printf '{"session": {"id": "%s"}}\n' "$captured" > "$session_file" && echo "Session ID $captured saved to $session_file" >&2
   else
     echo "claude.sh: no session was saved by this run, so $session_file was not written" >&2
+  fi
+fi
+
+# The final output is the result claude ends the run with: the text of its last reply,
+# without the thinking or the tool calls that led up to it. In text mode that is all claude
+# prints, so the copy is used as it is; from a --stream run it is the "result" field of the
+# closing "result" event, which is left out when the run failed. Nothing is saved from a run
+# that exited with an error. The output comes back base64-encoded, so that it reaches the
+# file byte for byte, and the copy is deleted.
+if [ "$capture_output" = 1 ]; then
+  output_file=$start_dir/output.txt
+  if [ "$stream" = 1 ]; then
+    output_filter='[inputs | fromjson? | select(.type == "result")] | last // empty
+| select(.is_error | not) | .result // empty | select(. != "") | . + "\n"'
+    output_filter_b64=$(printf '%s' "$output_filter" | base64 | tr -d '\n')
+    read_output="jq -njR \"\$(echo $output_filter_b64 | base64 -d)\" $guest_copy | base64 -w0"
+  else
+    read_output="base64 -w0 $guest_copy"
+  fi
+  output_b64=$(vagrant ssh --no-tty -c "$read_output; rm -f $guest_copy" < /dev/null | tr -d '\r\n')
+  if [ "$status" = 0 ] && [ -n "$output_b64" ]; then
+    printf '%s' "$output_b64" | base64 --decode > "$output_file" && echo "Final output saved to $output_file" >&2
+  else
+    echo "claude.sh: the run produced no final output, so $output_file was not written" >&2
   fi
 fi
 

@@ -29,6 +29,11 @@ $stream = $false
 # tokenusage.json in the directory this script was called from.
 $tokenUsage = $false
 
+# With --capture-output, the final result of a --prompt run (the text of qwen's last reply,
+# without its thinking or tool calls) is saved to output.txt in the directory this script
+# was called from. See qwen.sh and the end of this script.
+$captureOutput = $false
+
 # With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
 # reach the host services it is given.
@@ -81,6 +86,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--capture-output') {
+         $captureOutput = $true
+         $i += 1
+         continue
+     }
      if ($arg -eq '--expose-azurite') {
          $exposeAzurite = $true
          $i += 1
@@ -119,7 +129,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -131,6 +141,11 @@ if ($stream -and $null -eq $prompt) {
 
 if ($tokenUsage -and -not $stream) {
     [Console]::Error.WriteLine('qwen.ps1: --token-usage reads the token counts from the event stream, so it needs --stream')
+    exit 1
+}
+
+if ($captureOutput -and $null -eq $prompt) {
+    [Console]::Error.WriteLine('qwen.ps1: --capture-output saves the result of a non-interactive run, so it needs --prompt')
     exit 1
 }
 
@@ -228,8 +243,13 @@ $agentArgs = "--dir $startRelQ"
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
 }
+# --capture-output without --stream still needs the event stream for its closing "result"
+# event, so qwen emits it without the partial messages. See qwen.sh.
 if ($stream) {
     $agentArgs += ' --output-format stream-json --include-partial-messages'
+}
+elseif ($captureOutput) {
+    $agentArgs += ' --output-format stream-json'
 }
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
@@ -312,10 +332,27 @@ else empty end
 '@
     $streamFilter = $streamFilter.Replace("`r`n", "`n")
     $streamFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($streamFilter))
-    # With --token-usage, tee keeps a copy of the raw events in the guest, out of the agent
-    # account's reach, to be read back after the session. See qwen.sh.
+}
+# --capture-output without --stream shows what text mode would: the main agent's text, a
+# whole message at a time, and the error a failed run ends with. See qwen.sh; the filter
+# must stay the same in both scripts.
+elseif ($captureOutput) {
+    $streamFilter = @'
+fromjson? |
+if .type == "assistant" and .parent_tool_use_id == null then
+  [.message.content[]? | select(.type == "text") | .text] | join("") | select(. != "") | . + "\n"
+elif .type == "result" and .is_error then
+  "[error] \(.error.message)\n"
+else empty end
+'@
+    $streamFilter = $streamFilter.Replace("`r`n", "`n").TrimEnd("`n")
+    $streamFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($streamFilter))
+}
+if ($stream -or $captureOutput) {
+    # With --token-usage or --capture-output, tee keeps a copy of the raw events in the
+    # guest, out of the agent account's reach, to be read back after the session. See qwen.sh.
     $teePart = ''
-    if ($tokenUsage) {
+    if ($tokenUsage -or $captureOutput) {
         $rawEvents = "/home/vagrant/qwen-events-$([guid]::NewGuid().ToString('N')).jsonl"
         $teePart = " | tee $rawEvents"
     }
@@ -362,10 +399,12 @@ vagrant ssh -c $launchCmd -- -t `
 $status = $LASTEXITCODE
 
 # The run ends with a "result" event, the only one with a top-level usage object. A second
-# connection pulls it out of the copy tee kept and deletes the copy. See qwen.sh.
+# connection pulls it out of the copy tee kept and deletes the copy, unless --capture-output
+# still needs it. See qwen.sh.
 if ($tokenUsage) {
     $usageFile = Join-Path $startDir 'tokenusage.json'
-    $usage = (vagrant ssh --no-tty -c "jq -nR '[inputs | fromjson? | .usage? // empty] | last // empty' $rawEvents; rm -f $rawEvents") -join "`n"
+    $usageCleanup = if ($captureOutput) { '' } else { "; rm -f $rawEvents" }
+    $usage = (vagrant ssh --no-tty -c "jq -nR '[inputs | fromjson? | .usage? // empty] | last // empty' $rawEvents$usageCleanup") -join "`n"
     if ($usage.Trim() -ne '') {
         # Written without a byte-order mark, which Windows PowerShell's UTF8 encoding adds.
         [IO.File]::WriteAllText($usageFile, "$usage`n", (New-Object Text.UTF8Encoding $false))
@@ -373,6 +412,28 @@ if ($tokenUsage) {
     }
     else {
         [Console]::Error.WriteLine("qwen.ps1: the run reported no token usage, so $usageFile was not written")
+    }
+}
+
+# The final output is the closing "result" event's result: the text of qwen's last reply,
+# without its thinking or tool calls. It comes back base64-encoded so that it reaches the
+# file byte for byte, and nothing is saved from a run that failed. See qwen.sh; the filter
+# must stay the same in both scripts.
+if ($captureOutput) {
+    $outputFile = Join-Path $startDir 'output.txt'
+    $outputFilter = @'
+[inputs | fromjson? | select(.type == "result")] | last // empty
+| select(.is_error | not) | .result // empty | select(. != "") | . + "\n"
+'@
+    $outputFilter = $outputFilter.Replace("`r`n", "`n").TrimEnd("`n")
+    $outputFilterB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($outputFilter))
+    $outputB64 = (($null | vagrant ssh --no-tty -c "jq -njR `"`$(echo $outputFilterB64 | base64 -d)`" $rawEvents | base64 -w0; rm -f $rawEvents") -join '').Trim()
+    if ($status -eq 0 -and $outputB64 -ne '') {
+        [IO.File]::WriteAllBytes($outputFile, [Convert]::FromBase64String($outputB64))
+        [Console]::Error.WriteLine("Final output saved to $outputFile")
+    }
+    else {
+        [Console]::Error.WriteLine("qwen.ps1: the run produced no final output, so $outputFile was not written")
     }
 }
 
