@@ -397,6 +397,55 @@ Vagrant.configure("2") do |config|
     "    chmod 755 /usr/local/sbin/#{launcher}\n"
   }.join("\n")
 
+  # Grows the root filesystem into all of the space the disk has, before anything is
+  # installed. Ubuntu's installer puts the root filesystem on an LVM volume that it gives
+  # only half of the volume group, so on the bento box 30 GB of the 64 GB disk sits unused
+  # and provisioning runs out of space (npm fails with ENOSPC). It runs on every `vagrant
+  # up`, so a virtual disk enlarged on the host later, which also grows the partition here,
+  # is picked up too. Each step changes nothing once there is no space left to claim:
+  # growpart exits 1 for NOCHANGE, and lvextend runs only while the group has free extents.
+  config.vm.provision "grow-root",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    # Grows partition $1 to the end of its disk. Leaves anything that is not a plain
+    # partition (a whole disk, a LUKS mapping) alone.
+    grow_partition() {
+      local dev parent part status=0
+      dev=$(readlink -f "$1")
+      [ -f "/sys/class/block/${dev#/dev/}/partition" ] || return 0
+      parent=$(basename "$(readlink -f "/sys/class/block/${dev#/dev/}/..")")
+      part=$(cat "/sys/class/block/${dev#/dev/}/partition")
+      command -v growpart >/dev/null || { echo "grow-root: growpart is not installed, so $dev keeps its size"; return 0; }
+      growpart "/dev/$parent" "$part" || status=$?
+      [ "$status" -le 1 ] || { echo "grow-root: growpart failed on /dev/$parent partition $part" >&2; return 1; }
+    }
+
+    root=$(findmnt -no SOURCE /)
+    if lvs "$root" >/dev/null 2>&1; then
+      vg=$(lvs --noheadings -o vg_name "$root" | tr -d '[:space:]')
+      for pv in $(pvs --noheadings -o pv_name -S "vg_name=$vg"); do
+        grow_partition "$pv"
+        pvresize "$pv"
+      done
+      if [ "$(vgs --noheadings -o vg_free_count "$vg" | tr -d '[:space:]')" -gt 0 ]; then
+        lvextend --resizefs -l +100%FREE "$root"
+      fi
+    else
+      grow_partition "$root"
+      case $(findmnt -no FSTYPE /) in
+        ext2 | ext3 | ext4) resize2fs "$root" ;;
+        xfs) xfs_growfs / ;;
+        *) echo "grow-root: $(findmnt -no FSTYPE /) on / is not resized" ;;
+      esac
+    fi
+    df -h /
+  SHELL
+
   config.vm.provision "shell",
     run: "always",
     upload_path: "/home/vagrant/vagrant-shell",

@@ -113,6 +113,15 @@ the synced tree instead. Exporting it from your shell profile keeps the two in s
 launcher finds the `Vagrantfile` beside itself, so the clone can live anywhere on the
 host — including outside the synced directory.
 
+# Disk space
+
+Ubuntu's installer gives the root filesystem an LVM volume of only half the disk, so on
+the default 64 GB box about 30 GB would sit unused and provisioning could run out of space
+(`ENOSPC`). The `grow-root` provisioner runs first on every `vagrant up` and grows the root
+filesystem into all of the disk. If you enlarge the VM's virtual disk on the host later,
+the next `vagrant up` (or `vagrant provision --provision-with grow-root`) claims the new
+space too.
+
 # Running Claude Code in a JetBrains IDE
 
 The `claude.sh` or `claude.ps1` script is expected to be called by the IDE when launching Claude Code.
