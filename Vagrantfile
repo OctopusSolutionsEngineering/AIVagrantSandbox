@@ -273,6 +273,14 @@ Vagrant.configure("2") do |config|
     override.vm.box = "boxen/ubuntu-24.04"
   end
 
+  # The libvirt image is a Dropbox-hosted .box file rather than a Vagrant Cloud box, so it
+  # needs a name of its own for the box collection alongside the URL it is fetched from.
+  # `vagrant box update --box bento-ubuntu-24.04-libvirt` refetches from that URL.
+  config.vm.provider "libvirt" do |lv, override|
+    override.vm.box = "bento-ubuntu-24.04-libvirt"
+    override.vm.box_url = "https://www.dropbox.com/scl/fi/d4niwn337h6ozdysknunr/bento-ubuntu-24.04.json?rlkey=ygzacwgi9i73bhhqmqqaih3yj&st=q15lxfe5&dl=1"
+  end
+
   config.vm.synced_folder ".", "/vagrant", disabled: true
 
   config.vm.synced_folder HOST_CODE_DIR, GUEST_CODE_DIR,
