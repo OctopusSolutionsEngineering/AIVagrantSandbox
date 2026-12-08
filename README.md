@@ -113,6 +113,15 @@ the synced tree instead. Exporting it from your shell profile keeps the two in s
 launcher finds the `Vagrantfile` beside itself, so the clone can live anywhere on the
 host — including outside the synced directory.
 
+# Disk space
+
+Ubuntu's installer gives the root filesystem an LVM volume of only half the disk, so on
+the default 64 GB box about 30 GB would sit unused and provisioning could run out of space
+(`ENOSPC`). The `grow-root` provisioner runs first on every `vagrant up` and grows the root
+filesystem into all of the disk. If you enlarge the VM's virtual disk on the host later,
+the next `vagrant up` (or `vagrant provision --provision-with grow-root`) claims the new
+space too.
+
 # Running Claude Code in a JetBrains IDE
 
 The `claude.sh` or `claude.ps1` script is expected to be called by the IDE when launching Claude Code.
@@ -123,9 +132,12 @@ Both accept the same network options as the QWEN scripts:
 | --- | --- | --- |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
 | `--model NAME` | string | Override the model for this session (`claude --model NAME`): an alias such as `opus` or `sonnet`, or a full model ID such as `claude-opus-5-5` |
+| `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`claude --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
 | `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`claude -p`), print the result and exit |
 | `--stream` | flag | With `--prompt`, show the output as it is generated |
 | `--token-usage` | flag | With `--stream`, save the run's token counts to `tokenusage.json` in the directory the script was called from, along with `total_cost_usd`: Claude's own estimate of the session's cost in US dollars at list price (not billing data, and not what a subscription pays) |
+| `--capture-output` | flag | With `--prompt`, save the run's final output (the text of Claude's last reply, without its thinking or tool calls) to `output.txt` in the directory the script was called from. Works with or without `--stream`; not written if the run failed |
+| `--capture-session` | flag | When Claude exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
@@ -152,7 +164,7 @@ Update Claude Code with:
 
 ```bash
 vagrant ssh
-sudo npm update -g @anthropic-ai/claude-code
+sudo -u claude -H bash -lc 'npm update -g @anthropic-ai/claude-code'
 ```
 
 # Running QWEN
@@ -168,6 +180,7 @@ Both scripts accept optional override arguments that update the agent's configur
 | `--reasoning-effort VALUE` | enum | Set reasoning effort: `none`, `low`, `medium`, `high`, or `max` |
 | `--context-window-size INTEGER` | integer | Override the context window size |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
+| `--capture-output` | flag | With `--prompt`, save the run's final output (the text of QWEN's last reply, without its thinking or tool calls) to `output.txt` in the directory the script was called from. Works with or without `--stream`; not written if the run failed |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, in addition to the default `octopus.com` and `octopus.app` (see below) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked (see below) |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
