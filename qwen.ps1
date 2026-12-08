@@ -21,6 +21,13 @@ $allowDomains = @('octopus.com', 'octopus.app')
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.
 $prompt = $null
 
+# --resume [SESSION] resumes an earlier conversation (`qwen --resume`). With a session ID
+# it goes straight to that one; without, qwen shows its picker of the project's past
+# sessions, which needs an interactive session. The value is optional, so the next
+# argument is only taken as one when it does not start with "-".
+$resume = $false
+$resumeSession = ''
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when qwen finishes. See where $launchCmd is built below.
 $stream = $false
@@ -33,6 +40,11 @@ $tokenUsage = $false
 # without its thinking or tool calls) is saved to output.txt in the directory this script
 # was called from. See qwen.sh and the end of this script.
 $captureOutput = $false
+
+# With --capture-session, the ID of the session is saved to session.json in the directory
+# this script was called from when qwen exits, as {"session": {"id": "<id>"}}, so that a
+# later run can pick it up again with --resume. See qwen.sh and the end of this script.
+$captureSession = $false
 
 # With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
@@ -116,6 +128,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--capture-session') {
+         $captureSession = $true
+         $i += 1
+         continue
+     }
      if ($arg -eq '--capture-output') {
          $captureOutput = $true
          $i += 1
@@ -139,6 +156,18 @@ while ($i -lt $args.Count) {
      if ($arg -eq '--expose-ollama') {
          $exposeOllama = $true
          $i += 1
+         continue
+     }
+     if ($arg -eq '--resume' -or $arg -eq '-r') {
+         $resume = $true
+         $next = if ($i + 1 -lt $args.Count) { [string] $args[$i + 1] } else { '' }
+         if ($next -ne '' -and -not $next.StartsWith('-')) {
+             $resumeSession = $next
+             $i += 2
+         }
+         else {
+             $i += 1
+         }
          continue
      }
      if ($arg -eq '--forward-remote') {
@@ -173,13 +202,18 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
 
 if ($stream -and $null -eq $prompt) {
     [Console]::Error.WriteLine('qwen.ps1: --stream only applies to a non-interactive run, so it needs --prompt')
+    exit 1
+}
+
+if ($resume -and $resumeSession -eq '' -and $null -ne $prompt) {
+    [Console]::Error.WriteLine("qwen.ps1: --resume without a session ID opens qwen's session picker, which a --prompt run has no terminal for; pass the session ID")
     exit 1
 }
 
@@ -281,11 +315,28 @@ catch {
 Write-Host "Project Directory: $startRelQ"
 
 # Everything after --dir is passed by the guest launcher straight through to qwen, so a
-# prompt becomes `qwen -p PROMPT`, its non-interactive mode. Quoted for the same reason as
+# prompt becomes `qwen -p PROMPT`, its non-interactive mode, and a resume
+# `qwen --resume [SESSION]`. Quoted for the same reason as
 # the start directory: the guest shell re-parses the command string.
 $agentArgs = "--dir $startRelQ"
+if ($resume) {
+    if ($resumeSession -ne '') {
+        Write-Host "Resuming session: $resumeSession"
+        $agentArgs += ' --resume ' + (ConvertTo-ShellQuoted $resumeSession)
+    }
+    else {
+        $agentArgs += ' --resume'
+    }
+}
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
+}
+# A new session is given its ID up front (`qwen --session-id`); a resumed one keeps its
+# own, which is looked up when the run is over. See qwen.sh.
+$sessionId = ''
+if ($captureSession -and -not $resume) {
+    $sessionId = [guid]::NewGuid().ToString()
+    $agentArgs += " --session-id $sessionId"
 }
 # --capture-output without --stream still needs the event stream for its closing "result"
 # event, so qwen emits it without the partial messages. See qwen.sh.
@@ -458,6 +509,9 @@ foreach ($port in $forwardGuestPorts) {
 }
 if ($shownPorts.Count -gt 0) { Write-Host "Guest ports forwarded to the host: $($shownPorts -join ' ')" }
 
+# Transcripts the run writes are newer than this; the slack covers host/guest clock drift.
+$sessionSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 5
+
 vagrant ssh -c $launchCmd -- -t `
   -L 127.0.0.1:8083:127.0.0.1:8083 `
   @extraForwards
@@ -499,6 +553,34 @@ if ($captureOutput) {
     }
     else {
         [Console]::Error.WriteLine("qwen.ps1: the run produced no final output, so $outputFile was not written")
+    }
+}
+
+# The session's ID is looked up in the guest when qwen exits. See qwen.sh; the lookup must
+# stay the same in both scripts.
+if ($captureSession) {
+    $sessionFile = Join-Path $startDir 'session.json'
+    $sessionLookup = @'
+base=/home/claude/.qwen/projects
+id_re='.*/chats/[0-9a-fA-F-]{36}[.]jsonl'
+if [ -n "$1" ]; then
+  sudo -u claude find "$base" -mindepth 3 -maxdepth 3 -regextype posix-extended -regex "$id_re" \
+    -name "$1.jsonl" -print 2>/dev/null | grep -q . && printf '%s\n' "$1"
+else
+  sudo -u claude find "$base" -mindepth 3 -maxdepth 3 -regextype posix-extended -regex "$id_re" \
+    -newermt "@$2" -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -n 1 | sed 's/^[^ ]* //; s/[.]jsonl$//'
+fi
+'@
+    $sessionLookup = $sessionLookup.Replace("`r`n", "`n").TrimEnd("`n")
+    $sessionLookupB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sessionLookup))
+    $captured = (($null | vagrant ssh --no-tty -c "bash -c `"`$(echo $sessionLookupB64 | base64 -d)`" session-lookup $(ConvertTo-ShellQuoted $sessionId) $sessionSince") -join '').Trim()
+    if ($captured -match '^[0-9a-fA-F-]{36}$') {
+        # Written without a byte-order mark, which Windows PowerShell's UTF8 encoding adds.
+        [IO.File]::WriteAllText($sessionFile, "{`"session`": {`"id`": `"$captured`"}}`n", (New-Object Text.UTF8Encoding $false))
+        [Console]::Error.WriteLine("Session ID $captured saved to $sessionFile")
+    }
+    else {
+        [Console]::Error.WriteLine("qwen.ps1: no session was saved by this run, so $sessionFile was not written")
     }
 }
 

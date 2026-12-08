@@ -23,6 +23,13 @@ allow_domains=(octopus.com octopus.app)
 prompt=
 have_prompt=0
 
+# --resume [SESSION] resumes an earlier conversation (`qwen --resume`). With a session ID
+# it goes straight to that one; without, qwen shows its picker of the project's past
+# sessions, which needs an interactive session. The value is optional, so the next
+# argument is only taken as one when it does not start with "-".
+resume=0
+resume_session=
+
 # With --stream as well, the output of a --prompt run is shown as it is generated rather
 # than all at once when qwen finishes. See where launch_cmd is built below.
 stream=0
@@ -35,6 +42,11 @@ token_usage=0
 # without its thinking or tool calls) is saved to output.txt in the directory this script
 # was called from. See the end of this script.
 capture_output=0
+
+# With --capture-session, the ID of the session is saved to session.json in the directory
+# this script was called from when qwen exits, as {"session": {"id": "<id>"}}, so that a
+# later run can pick it up again with --resume. See the end of this script.
+capture_session=0
 
 # With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
@@ -123,6 +135,10 @@ while [ $# -gt 0 ]; do
          token_usage=1
          shift
           ;;
+      --capture-session)
+         capture_session=1
+         shift
+          ;;
       --capture-output)
          capture_output=1
          shift
@@ -142,6 +158,15 @@ while [ $# -gt 0 ]; do
       --expose-ollama)
          expose_ollama=1
          shift
+          ;;
+      --resume | -r)
+         resume=1
+         if [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ]; then
+           resume_session=$2
+           shift 2
+         else
+           shift
+         fi
           ;;
       --forward-remote)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
@@ -166,7 +191,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -174,6 +199,11 @@ done
 
 if [ "$stream" = 1 ] && [ "$have_prompt" = 0 ]; then
   echo "qwen.sh: --stream only applies to a non-interactive run, so it needs --prompt" >&2
+  exit 1
+fi
+
+if [ "$resume" = 1 ] && [ -z "$resume_session" ] && [ "$have_prompt" = 1 ]; then
+  echo "qwen.sh: --resume without a session ID opens qwen's session picker, which a --prompt run has no terminal for; pass the session ID" >&2
   exit 1
 fi
 
@@ -252,11 +282,29 @@ fi
 echo "Project Directory: $start_rel_q"
 
 # Everything after --dir is passed by the guest launcher straight through to qwen, so a
-# prompt becomes `qwen -p PROMPT`, its non-interactive mode. Quoted for the same reason as
+# prompt becomes `qwen -p PROMPT`, its non-interactive mode, and a resume
+# `qwen --resume [SESSION]`. Quoted for the same reason as
 # the start directory: the guest shell re-parses the command string.
 agent_args="--dir $start_rel_q"
+if [ "$resume" = 1 ]; then
+  if [ -n "$resume_session" ]; then
+    echo "Resuming session: $resume_session"
+    agent_args="$agent_args --resume $(printf '%q' "$resume_session")"
+  else
+    agent_args="$agent_args --resume"
+  fi
+fi
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"
+fi
+# A new session is given its ID up front (`qwen --session-id`), so it is known exactly.
+# A resumed one keeps the ID it already had, which the host cannot know when --resume was
+# given no ID, so that one is looked up when the run is over. Lowercased because macOS's
+# uuidgen prints upper case.
+session_id=
+if [ "$capture_session" = 1 ] && [ "$resume" = 0 ]; then
+  session_id=$( (uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid) | tr '[:upper:]' '[:lower:]')
+  agent_args="$agent_args --session-id $session_id"
 fi
 # --capture-output without --stream still needs the event stream, since the final result is
 # only marked out in its closing "result" event, so qwen emits it without the partial
@@ -446,6 +494,10 @@ for port in ${forward_guest_ports[@]+"${forward_guest_ports[@]}"}; do
 done
 [ -z "$shown_ports" ] || echo "Guest ports forwarded to the host:$shown_ports"
 
+# Transcripts the run writes are newer than this, give or take clock drift between the
+# host and the guest, which the few seconds of slack cover.
+session_since=$(( $(date +%s) - 5 ))
+
 vagrant ssh -c "$launch_cmd" -- -t \
   ${extra_forwards[@]+"${extra_forwards[@]}"}
 status=$?
@@ -482,6 +534,37 @@ if [ "$capture_output" = 1 ]; then
     printf '%s' "$output_b64" | base64 --decode > "$output_file" && echo "Final output saved to $output_file" >&2
   else
     echo "qwen.sh: the run produced no final output, so $output_file was not written" >&2
+  fi
+fi
+
+# Qwen keeps each session's transcript in ~/.qwen/projects/<dir>/chats/<session ID>.jsonl
+# in the guest, where <dir> is the session's project root with every character other than
+# a letter or digit replaced by "-". Every project's chats are searched rather than working
+# out <dir>, since the project root qwen picks need not be the directory it started in. A
+# new session's ID is reported only once its transcript exists, so a session closed before
+# its first message is not; for a resumed one, the ID is that of the newest transcript the
+# run wrote to. The agent account's home is not readable by vagrant, hence the sudo. The
+# lookup is shipped base64-encoded, like the jq filters, and its arguments are quoted for
+# the guest shell.
+if [ "$capture_session" = 1 ]; then
+  session_file=$start_dir/session.json
+  read -r -d '' session_lookup <<'LOOKUP' || true
+base=/home/claude/.qwen/projects
+id_re='.*/chats/[0-9a-fA-F-]{36}[.]jsonl'
+if [ -n "$1" ]; then
+  sudo -u claude find "$base" -mindepth 3 -maxdepth 3 -regextype posix-extended -regex "$id_re" \
+    -name "$1.jsonl" -print 2>/dev/null | grep -q . && printf '%s\n' "$1"
+else
+  sudo -u claude find "$base" -mindepth 3 -maxdepth 3 -regextype posix-extended -regex "$id_re" \
+    -newermt "@$2" -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -n 1 | sed 's/^[^ ]* //; s/[.]jsonl$//'
+fi
+LOOKUP
+  session_lookup_b64=$(printf '%s' "$session_lookup" | base64 | tr -d '\n')
+  captured=$(vagrant ssh --no-tty -c "bash -c \"\$(echo $session_lookup_b64 | base64 -d)\" session-lookup $(printf '%q' "$session_id") $session_since" < /dev/null | tr -d '\r')
+  if [[ $captured =~ ^[0-9a-fA-F-]{36}$ ]]; then
+    printf '{"session": {"id": "%s"}}\n' "$captured" > "$session_file" && echo "Session ID $captured saved to $session_file" >&2
+  else
+    echo "qwen.sh: no session was saved by this run, so $session_file was not written" >&2
   fi
 fi
 
