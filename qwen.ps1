@@ -348,7 +348,8 @@ elseif ($captureOutput) {
 }
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
-# file is the agent's own, so the edit persists for later runs; modelProviders.openai[0]
+# file is the agent's, though root-owned and read-only to it (see qwen-settings-paths in
+# the Vagrantfile), so the edit persists for later runs; modelProviders.openai[0]
 # is the single local-Ollama entry the example settings.json in the Vagrantfile defines.
 #
 # Three accounts are involved and none of them can do the whole job: jq reads a file only
@@ -366,7 +367,7 @@ if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or 
       $filter = '(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end)'
 
     Write-Host "Updating $settings in the guest ..."
-    vagrant ssh -c "sudo -u claude jq --argjson c '"$contextWindowSize"' --arg m '$model' --arg r '$reasoningEffort' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && sudo install -o claude -g claude -m 600 /home/vagrant/qwen-settings.json $settings && rm -f /home/vagrant/qwen-settings.json"
+    vagrant ssh -c "sudo -u claude jq --argjson c '"$contextWindowSize"' --arg m '$model' --arg r '$reasoningEffort' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings && rm -f /home/vagrant/qwen-settings.json"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

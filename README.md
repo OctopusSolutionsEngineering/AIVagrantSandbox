@@ -174,7 +174,10 @@ sudo -u claude -H bash -lc 'npm update -g @anthropic-ai/claude-code'
 Run `qwen.sh` or `qwen.ps1` to launch QWEN Code.
 
 Both scripts accept optional override arguments that update the agent's configuration
-(`modelProviders.openai[0]`) in the guest's `~/.qwen/settings.json`:
+(`modelProviders.openai[0]`) in the guest's `~/.qwen/settings.json`. That file is root-owned and
+read-only to the agent, so settings changed inside a QWEN session (with `/model`, for example)
+can't be saved there. Use these options instead, or edit `~/.qwen/settings.json` on the host and
+reprovision:
 
 | Argument | Type | Description |
 | --- | --- | --- |

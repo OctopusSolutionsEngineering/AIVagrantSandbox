@@ -1811,13 +1811,23 @@ SCRIPT
     # Replace the guest's settings with the copy just uploaded from the host, if there
     # was one. Done ahead of the jq check so the copy still happens on a box whose main
     # provisioner has not yet installed jq.
+    #
+    # Root-owned and read-only, like ~/.claude/settings.json, so the agent cannot rewrite
+    # its own approval mode or MCP servers in place. It owns ~/.qwen, though, so it can
+    # still replace the file outright. Set on every run, so a file left agent-owned by an
+    # earlier provision is brought into line too. Qwen cannot save changes made from inside
+    # a session (such as /model) to a read-only file; qwen.sh's --model and the like do it.
     if [ -s /home/vagrant/qwen-settings.json.upload ]; then
       install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 700 "#{AGENT_HOME}/.qwen"
-      install -o #{AGENT_USER} -g #{AGENT_USER} -m 600 \
+      install -o root -g root -m 444 \
         /home/vagrant/qwen-settings.json.upload "#{AGENT_HOME}/.qwen/settings.json"
       echo "copied qwen settings from the host"
     fi
     rm -f /home/vagrant/qwen-settings.json.upload
+    if [ -e "#{AGENT_HOME}/.qwen/settings.json" ]; then
+      chown root:root "#{AGENT_HOME}/.qwen/settings.json"
+      chmod 444 "#{AGENT_HOME}/.qwen/settings.json"
+    fi
 
     command -v jq >/dev/null || { echo "jq is not installed yet; run the main provisioner first"; exit 1; }
 
@@ -1837,8 +1847,8 @@ SCRIPT
       def retarget: (. / $host) | join($guest);
       walk(if type == "string" then retarget else . end)
     ' "$config" > "$tmp"
-    chown #{AGENT_USER}:#{AGENT_USER} "$tmp"
-    chmod 600 "$tmp"
+    chown root:root "$tmp"
+    chmod 444 "$tmp"
     mv "$tmp" "$config"
 
     echo "rewrote qwen settings host paths: $host_prefix -> $guest_prefix"

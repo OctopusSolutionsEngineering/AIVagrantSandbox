@@ -316,7 +316,8 @@ elif [ "$capture_output" = 1 ]; then
 fi
 
 # Edited in place in the guest, where jq is installed by the provisioner. The settings
-# file is the agent's own, so the edit persists for later runs; modelProviders.openai[0]
+# file is the agent's, though root-owned and read-only to it (see qwen-settings-paths in
+# the Vagrantfile), so the edit persists for later runs; modelProviders.openai[0]
 # is the single local-Ollama entry the example settings.json in the Vagrantfile defines.
 #
 # Four accounts are involved and none of them can do the whole job: jq reads a file only
@@ -335,7 +336,7 @@ if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" 
 
   echo "Updating $settings in the guest ..."
   vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_size' --arg m '$model' --arg r '$reasoning_effort' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
-     && sudo install -o claude -g claude -m 600 /home/vagrant/qwen-settings.json $settings && rm -f /home/vagrant/qwen-settings.json" || exit 1
+     && sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings && rm -f /home/vagrant/qwen-settings.json" || exit 1
 fi
 
 # Handed to a root-owned launcher rather than to qwen directly, because the host
