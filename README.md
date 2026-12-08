@@ -142,6 +142,7 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
+| `--forward-remote [GUEST_PORT:]HOST:PORT` | string, repeatable | Make `PORT` on `HOST`, another machine the host can reach, available on `GUEST_PORT` (`PORT` when left out) on the guest's loopback (a value can also be a comma-separated list), e.g. `--forward-remote 192.168.1.147:11434` for an Ollama elsewhere on the LAN. The host's ssh makes the connection to `HOST`, so this works with external access disabled |
 
 External access is disabled by default. The allowlist defaults to the endpoints Claude
 Code itself uses, so it keeps working out of the box:
@@ -188,6 +189,7 @@ Both scripts accept optional override arguments that update the agent's configur
 | `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
+| `--forward-remote [GUEST_PORT:]HOST:PORT` | string, repeatable | Make `PORT` on `HOST`, another machine the host can reach, available on `GUEST_PORT` (`PORT` when left out) on the guest's loopback (a value can also be a comma-separated list), e.g. `--forward-remote 192.168.1.147:11434` for an Ollama elsewhere on the LAN. The host's ssh makes the connection to `HOST`, so this works with external access disabled |
 
 ```bash
 # Launch with a specific model and reasoning effort

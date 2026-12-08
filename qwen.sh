@@ -74,6 +74,36 @@ add_forward_ports() {
     fi
   done
 }
+# Services on other machines to reach from the guest, from each --forward-remote
+# (repeatable; a value may also be a comma-separated list), as [GUEST_PORT:]HOST:PORT.
+# Each becomes -R GUEST_PORT:HOST:PORT, so GUEST_PORT (PORT when left out) on the guest's
+# loopback reaches PORT on HOST, e.g. --forward-remote 192.168.1.147:11434 for an Ollama
+# elsewhere on the LAN. The connection to HOST is made by ssh on the host, not from the
+# guest, so it works with external access disabled, and HOST is resolved by the host.
+forward_remotes=()
+add_forward_remotes() {
+  local parts r gport host port p
+  local re='^(([0-9]{1,5}):)?([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?):([0-9]{1,5})$'
+  IFS=, read -r -a parts <<< "$1"
+  for r in ${parts[@]+"${parts[@]}"}; do
+    r=$(printf '%s' "$r" | tr -d '[:space:]')
+    [ -n "$r" ] || continue
+    if ! [[ $r =~ $re ]]; then
+      echo "qwen.sh: --forward-remote: '$r' is not [GUEST_PORT:]HOST:PORT" >&2
+      exit 1
+    fi
+    gport=${BASH_REMATCH[2]:-${BASH_REMATCH[5]}}
+    host=${BASH_REMATCH[3]}
+    port=${BASH_REMATCH[5]}
+    for p in "$gport" "$port"; do
+      if [ $((10#$p)) -lt 1 ] || [ $((10#$p)) -gt 65535 ]; then
+        echo "qwen.sh: --forward-remote: '$p' in '$r' is not a port number (1-65535)" >&2
+        exit 1
+      fi
+    done
+    forward_remotes+=("$((10#$gport)):$host:$((10#$port))")
+  done
+}
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -105,6 +135,11 @@ while [ $# -gt 0 ]; do
          expose_ollama=1
          shift
           ;;
+      --forward-remote)
+         [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
+         add_forward_remotes "$2"
+         shift 2
+          ;;
       --forward-port | --forward-guest-port)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
          add_forward_ports "$1" "$2"
@@ -123,7 +158,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -346,6 +381,8 @@ fi
 #   --forward-port ports, forwarded -R to the same port (e.g. 64342 for the IDE's MCP server)
 #   --forward-guest-port ports, forwarded -L to the same port on the host's 127.0.0.1
 #   (e.g. 8081 to reach Octopus running in the guest)
+#   --forward-remote services, forwarded -R from a guest port to HOST:PORT, which ssh on
+#   the host connects to (e.g. 192.168.1.147:11434 for an Ollama elsewhere on the LAN)
 # Ports forwarded on request: host ports (-R) from --expose-azurite (Azurite's),
 # --expose-strata (Strata's), --expose-ollama (Ollama's) and --forward-port, guest ports (-L) from --forward-guest-port. A port that is already
 # forwarded in the same direction is skipped, since ssh would only warn that the second
@@ -369,6 +406,20 @@ for port in ${forward_ports[@]+"${forward_ports[@]}"}; do
   extra_forwards+=(-R "$port:127.0.0.1:$port")
 done
 [ -z "$shown_ports" ] || echo "Host ports forwarded to the guest:$shown_ports"
+# --forward-remote forwards share the guest's port space with the ones above, so a guest
+# port already taken is skipped, with a warning since the two would reach different places.
+for remote in ${forward_remotes[@]+"${forward_remotes[@]}"}; do
+  port=${remote%%:*}
+  case $seen_ports in
+    *" $port "*)
+      echo "qwen.sh: guest port $port is already forwarded, skipping --forward-remote $remote" >&2
+      continue
+      ;;
+  esac
+  seen_ports="$seen_ports$port "
+  echo "Guest port $port forwarded to ${remote#*:} (connected from the host)"
+  extra_forwards+=(-R "$remote")
+done
 seen_ports="  "
 shown_ports=
 for port in ${forward_guest_ports[@]+"${forward_guest_ports[@]}"}; do

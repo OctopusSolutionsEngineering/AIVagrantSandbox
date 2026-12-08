@@ -67,6 +67,32 @@ function Add-ForwardPorts([string] $flag, [string] $value) {
         else { $script:forwardGuestPorts += [int] $p }
     }
 }
+# Services on other machines to reach from the guest, from each --forward-remote
+# (repeatable; a value may also be a comma-separated list), as [GUEST_PORT:]HOST:PORT.
+# Each becomes -R GUEST_PORT:HOST:PORT, so GUEST_PORT (PORT when left out) on the guest's
+# loopback reaches PORT on HOST. The connection to HOST is made by ssh on the host, not
+# from the guest, so it works with external access disabled. See qwen.sh.
+$forwardRemotes = @()
+function Add-ForwardRemotes([string] $value) {
+    foreach ($r in $value.Split(',')) {
+        $r = $r.Trim()
+        if ($r -eq '') { continue }
+        if ($r -notmatch '^(([0-9]{1,5}):)?([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?):([0-9]{1,5})$') {
+            [Console]::Error.WriteLine("qwen.ps1: --forward-remote: '$r' is not [GUEST_PORT:]HOST:PORT")
+            exit 1
+        }
+        $port = [int] $Matches[5]
+        $guestPort = if ($Matches[2]) { [int] $Matches[2] } else { $port }
+        $remoteHost = $Matches[3]
+        foreach ($p in @($guestPort, $port)) {
+            if ($p -lt 1 -or $p -gt 65535) {
+                [Console]::Error.WriteLine("qwen.ps1: --forward-remote: '$p' in '$r' is not a port number (1-65535)")
+                exit 1
+            }
+        }
+        $script:forwardRemotes += "${guestPort}:${remoteHost}:${port}"
+    }
+}
 
 $i = 0
 while ($i -lt $args.Count) {
@@ -106,6 +132,15 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--forward-remote') {
+         if ($i + 1 -ge $args.Count) {
+             [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
+             exit 1
+         }
+         Add-ForwardRemotes ([string] $args[$i + 1])
+         $i += 2
+         continue
+     }
      if ($arg -eq '--forward-port' -or $arg -eq '--forward-guest-port') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
@@ -129,7 +164,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -383,6 +418,18 @@ foreach ($port in $forwardPorts) {
     $extraForwards += @('-R', "${port}:127.0.0.1:${port}")
 }
 if ($shownPorts.Count -gt 0) { Write-Host "Host ports forwarded to the guest: $($shownPorts -join ' ')" }
+# --forward-remote forwards share the guest's port space with the ones above, so a guest
+# port already taken is skipped, with a warning since the two would reach different places.
+foreach ($remote in $forwardRemotes) {
+    $port = [int] $remote.Split(':')[0]
+    if ($seenPorts -contains $port) {
+        [Console]::Error.WriteLine("qwen.ps1: guest port $port is already forwarded, skipping --forward-remote $remote")
+        continue
+    }
+    $seenPorts += $port
+    Write-Host "Guest port $port forwarded to $($remote.Substring($remote.IndexOf(':') + 1)) (connected from the host)"
+    $extraForwards += @('-R', $remote)
+}
 $seenPorts = @(8083)
 $shownPorts = @()
 foreach ($port in $forwardGuestPorts) {
