@@ -1,4 +1,6 @@
+require "fileutils"
 require "shellwords"
+require "tmpdir"
 
 # vagrant-libvirt 0.12.2 still passes fog-libvirt a libvirt_ip_command option that
 # fog-libvirt 0.13+ dropped, so fog prints "[fog][WARNING] Unrecognized arguments:
@@ -423,13 +425,28 @@ Vagrant.configure("2") do |config|
   end.compact
 
   # Quoted by Ruby rather than by hand, so that a key containing a space or a quote
-  # cannot arrive in the guest as shell syntax instead of as the key.
-  write_optional_credentials = optional_credentials.map do |name, value|
-    file = credential_env_file(name)
-    line = "export #{name}=#{Shellwords.escape(value)}"
-    "    install -o root -g root -m 600 /dev/null #{file}\n" \
-    "    printf '%s\\n' #{Shellwords.escape(line)} > #{file}\n"
-  end.join
+  # cannot arrive in the guest as shell syntax instead of as the key. ANTHROPIC_API_KEY
+  # gets the same treatment, in its own file.
+  write_credentials = [["ANTHROPIC_API_KEY", anthropic_api_key, "/etc/anthropic_api_key.env"]]
+    .concat(optional_credentials.map { |name, value| [name, value, credential_env_file(name)] })
+    .map do |name, value, file|
+      line = "export #{name}=#{Shellwords.escape(value)}"
+      "install -o root -g root -m 600 /dev/null #{file}\n" \
+      "printf '%s\\n' #{Shellwords.escape(line)} > #{file}\n"
+    end.join
+
+  # The credentials travel to the guest as a file of their own rather than inside an
+  # inline provisioner script. Vagrant prints an inline script's contents in its debug
+  # log (VAGRANT_LOG=debug) and leaves it behind in the guest at its upload_path, where
+  # any key in it would stay. A file provisioner only logs the paths it copies. The
+  # file is written on the host into a fresh mode-700 directory, itself mode 600, and is
+  # removed when this vagrant command exits; the guest's copy is removed by the
+  # provisioner that applies it. A vagrant process killed outright leaves the host copy
+  # behind in the temp directory, still mode 600.
+  credentials_dir = Dir.mktmpdir("aivagrantsandbox-credentials-")
+  at_exit { FileUtils.rm_rf(credentials_dir) }
+  credentials_script = File.join(credentials_dir, "credentials.sh")
+  File.write(credentials_script, "#!/bin/bash\nset -euo pipefail\n#{write_credentials}", perm: 0o600)
 
   # A key provisioned earlier and absent from the host environment now is left in place:
   # this provisioner cannot tell a revoked key from a vagrant up run in a shell that
@@ -476,6 +493,15 @@ Vagrant.configure("2") do |config|
     "    chmod 755 /usr/local/sbin/#{launcher}\n"
   }.join("\n")
 
+  # Runs always, like the provisioner below that applies it. /home/vagrant is mode 750
+  # (set below), and the agent account is not in the vagrant group, so the copy is out of
+  # its reach in the meantime.
+  config.vm.provision "credentials-upload",
+    type: "file",
+    run: "always",
+    source: credentials_script,
+    destination: "/home/vagrant/credentials.upload"
+
   config.vm.provision "shell",
     run: "always",
     upload_path: "/home/vagrant/vagrant-shell",
@@ -503,14 +529,22 @@ SSHD
     chmod 750 /home/vagrant
     chmod 440 /etc/sudoers.d/vagrant
 
-    install -o root -g root -m 600 /dev/null /etc/anthropic_api_key.env
-    echo "export ANTHROPIC_API_KEY='#{anthropic_api_key}'" > /etc/anthropic_api_key.env
-
-    # The optional host credentials get the same treatment: one root-owned, mode 600 file
+    # ANTHROPIC_API_KEY and the optional host credentials: one root-owned, mode 600 file
     # each, rewritten from the host environment on every boot because this provisioner
-    # runs always. Lines below are generated, so nothing appears here for a key the host
-    # did not export.
-#{write_optional_credentials}#{report_stale_credentials}
+    # runs always. They come from the script the credentials-upload provisioner copied
+    # in, generated from write_credentials, which has nothing for a key the host did not
+    # export. It is deleted whether or not it succeeds.
+    credentials_status=0
+    if [ -s /home/vagrant/credentials.upload ]; then
+      bash /home/vagrant/credentials.upload || credentials_status=$?
+    else
+      echo "no credentials were uploaded; run the credentials-upload provisioner first" >&2
+      credentials_status=1
+    fi
+    rm -f /home/vagrant/credentials.upload
+    [ "$credentials_status" = 0 ] || exit "$credentials_status"
+
+#{report_stale_credentials}
     # The launchers are written here too, rather than by the one-off provisioner below,
     # because each has the OPTIONAL_HOST_CREDENTIALS list baked in. Rewriting them on
     # every run means a name added to that list reaches the agents on the next

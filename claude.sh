@@ -112,9 +112,9 @@ add_forward_remotes() {
 }
 # anthropic.com and its subdomains cover the API (api.), login (console.), telemetry
 # (statsig.) and MCP connectors configured on claude.ai (mcp-proxy.); platform.claude.com
-# and claude.ai cover login too; octopus.com and octopus.app (Octopus Cloud instances)
-# are for Octopus Deploy.
-allow_domains=(anthropic.com platform.claude.com claude.ai octopus.com octopus.app)
+# and claude.ai cover login too. --expose-octopus adds octopus.com and octopus.app
+# (Octopus Cloud instances), for Octopus Deploy; they are not allowed otherwise.
+allow_domains=(anthropic.com platform.claude.com claude.ai)
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -124,6 +124,10 @@ while [ $# -gt 0 ]; do
       ;;
     --expose-dockerhub)
       expose_dockerhub=1
+      shift
+      ;;
+    --expose-octopus)
+      allow_domains+=(octopus.com octopus.app)
       shift
       ;;
     --expose-azurite)
@@ -182,7 +186,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-octopus, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac

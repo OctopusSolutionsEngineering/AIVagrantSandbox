@@ -102,9 +102,9 @@ function Add-ForwardRemotes([string] $value) {
 }
 # anthropic.com and its subdomains cover the API (api.), login (console.), telemetry
 # (statsig.) and MCP connectors configured on claude.ai (mcp-proxy.); platform.claude.com
-# and claude.ai cover login too; octopus.com and octopus.app (Octopus Cloud instances)
-# are for Octopus Deploy.
-$allowDomains = @('anthropic.com', 'platform.claude.com', 'claude.ai', 'octopus.com', 'octopus.app')
+# and claude.ai cover login too. --expose-octopus adds octopus.com and octopus.app
+# (Octopus Cloud instances), for Octopus Deploy; they are not allowed otherwise.
+$allowDomains = @('anthropic.com', 'platform.claude.com', 'claude.ai')
 
 $i = 0
 while ($i -lt $args.Count) {
@@ -115,6 +115,10 @@ while ($i -lt $args.Count) {
     }
     elseif ($arg -eq '--expose-dockerhub') {
         $exposeDockerHub = $true
+        $i += 1
+    }
+    elseif ($arg -eq '--expose-octopus') {
+        $allowDomains += @('octopus.com', 'octopus.app')
         $i += 1
     }
     elseif ($arg -eq '--expose-azurite') {
@@ -189,7 +193,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-octopus, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }

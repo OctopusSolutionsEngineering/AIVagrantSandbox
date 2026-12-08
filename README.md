@@ -140,6 +140,7 @@ Both accept the same network options as the QWEN scripts:
 | `--capture-session` | flag | When Claude exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked |
 | `--expose-dockerhub` | flag | Let the guest's rootless Docker pull images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
+| `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
@@ -152,9 +153,8 @@ Code itself uses, so it keeps working out of the box:
 | --- | --- |
 | `anthropic.com` | The Claude API (`api.`), login (`console.`), telemetry (`statsig.`) and MCP connectors configured on claude.ai (`mcp-proxy.`) — subdomains are included |
 | `platform.claude.com`, `claude.ai` | Login and account access |
-| `octopus.com`, `octopus.app` | Octopus Deploy (`octopus.app` hosts Octopus Cloud instances) |
 
-`--allow-domain` adds to these:
+`--allow-domain` and `--expose-octopus` add to these:
 
 ```bash
 ./claude.sh --allow-domain github.com
@@ -188,9 +188,10 @@ reprovision:
 | `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`qwen --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
 | `--capture-session` | flag | When QWEN exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--capture-output` | flag | With `--prompt`, save the run's final output (the text of QWEN's last reply, without its thinking or tool calls) to `output.txt` in the directory the script was called from. Works with or without `--stream`; not written if the run failed |
-| `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, in addition to the default `octopus.com` and `octopus.app` (see below) |
+| `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, (see below) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked (see below) |
 | `--expose-dockerhub` | flag | Let the guest's rootless Docker pull images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
+| `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
 | `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |

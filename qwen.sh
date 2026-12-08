@@ -13,9 +13,10 @@ enable_external_access=0
 
 # Domains the agent may reach through the guest's allowlisting proxy, from each
 # --allow-domain (repeatable; a value may also be a comma-separated list). A domain also
-# allows its subdomains. See agent-session in the Vagrantfile. octopus.com and
-# octopus.app (Octopus Cloud instances) are allowed by default for Octopus Deploy.
-allow_domains=(octopus.com octopus.app)
+# allows its subdomains. See agent-session in the Vagrantfile. --expose-octopus adds
+# octopus.com and octopus.app (Octopus Cloud instances), for Octopus Deploy; nothing is
+# allowed otherwise.
+allow_domains=()
 
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. Tracked separately from the text so that an empty
@@ -147,6 +148,10 @@ while [ $# -gt 0 ]; do
          expose_dockerhub=1
          shift
           ;;
+      --expose-octopus)
+         allow_domains+=(octopus.com octopus.app)
+         shift
+          ;;
       --expose-azurite)
          expose_azurite=1
          shift
@@ -191,7 +196,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac

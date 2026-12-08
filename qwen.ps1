@@ -13,9 +13,10 @@ $enableExternalAccess = $false
 
 # Domains the agent may reach through the guest's allowlisting proxy, from each
 # --allow-domain (repeatable; a value may also be a comma-separated list). A domain also
-# allows its subdomains. See agent-session in the Vagrantfile. octopus.com and
-# octopus.app (Octopus Cloud instances) are allowed by default for Octopus Deploy.
-$allowDomains = @('octopus.com', 'octopus.app')
+# allows its subdomains. See agent-session in the Vagrantfile. --expose-octopus adds
+# octopus.com and octopus.app (Octopus Cloud instances), for Octopus Deploy; nothing is
+# allowed otherwise.
+$allowDomains = @()
 
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.
@@ -143,6 +144,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--expose-octopus') {
+         $allowDomains += @('octopus.com', 'octopus.app')
+         $i += 1
+         continue
+     }
      if ($arg -eq '--expose-azurite') {
          $exposeAzurite = $true
          $i += 1
@@ -202,7 +208,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
