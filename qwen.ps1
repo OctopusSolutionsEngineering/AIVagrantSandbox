@@ -37,6 +37,10 @@ $captureOutput = $false
 # With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
 # reach the host services it is given.
+# With --expose-dockerhub, the guest's rootless dockerd can pull images from Docker Hub
+# while external access is disabled (the agent itself still cannot reach it). Pushes work
+# too, so it is also a way to send data out. See qwen.sh and the Vagrantfile.
+$exposeDockerHub = $false
 $exposeAzurite = $false
 
 # With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
@@ -117,6 +121,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--expose-dockerhub') {
+         $exposeDockerHub = $true
+         $i += 1
+         continue
+     }
      if ($arg -eq '--expose-azurite') {
          $exposeAzurite = $true
          $i += 1
@@ -164,7 +173,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -337,6 +346,15 @@ $sessionArgs = ''
 if (-not $enableExternalAccess) {
     Write-Host 'External network access disabled for the agent (loopback, ssh and the domain proxy only)'
     $sessionArgs += ' --disable-external-access'
+}
+if ($exposeDockerHub) {
+    if ($enableExternalAccess) {
+        [Console]::Error.WriteLine("qwen.ps1: --expose-dockerhub has no effect with --enable-external-access, which already lets Docker pull from anywhere")
+    }
+    else {
+        Write-Host 'Docker Hub reachable by the guest''s dockerd, for image pulls (and pushes)'
+        $sessionArgs += ' --expose-dockerhub'
+    }
 }
 if ($allowDomains.Count -gt 0) {
     Write-Host "Domains reachable through the proxy: $($allowDomains -join ' ')"

@@ -108,6 +108,26 @@ AGENT_PROXY_PORT     = 8888
 AGENT_PROXY_DNS_PORT = 5300
 AGENT_PROXY_URL      = "http://127.0.0.1:#{AGENT_PROXY_PORT}"
 
+# A second tinyproxy, run as the same account, that the agent's rootless dockerd always
+# sends its registry traffic through (see agent-docker-proxy in the "agent-proxy"
+# provisioner). Outside a session, and in sessions with external access enabled, it lets
+# everything through; with external access disabled it refuses everything, unless the
+# session was given --expose-dockerhub, when it reaches DOCKER_HUB_DOMAINS alone. Each
+# entry also covers its subdomains, so docker.io covers registry-1. (pulls and pushes),
+# auth. and index.; the others are the CDNs and storage buckets Docker Hub redirects
+# image layers to, after https://docs.docker.com/desktop/setup/allow-list/. Docker
+# changes these from time to time: a pull that fails at the layer download with a 403
+# from the proxy means one is missing (journalctl -u agent-docker-proxy names it).
+AGENT_DOCKER_PROXY_PORT = 8889
+AGENT_DOCKER_PROXY_URL  = "http://127.0.0.1:#{AGENT_DOCKER_PROXY_PORT}"
+DOCKER_HUB_DOMAINS = %w[
+  docker.io
+  production.cloudflare.docker.com
+  production.cloudfront.docker.com
+  docker-images-prod.r2.cloudflarestorage.com
+  docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
+].freeze
+
 # Credentials read from the host environment and pushed into the guest as root-owned
 # files under /etc, one per variable. ANTHROPIC_API_KEY is handled on its own below
 # because it is mandatory — without it there is no agent at all — whereas these are only
@@ -329,11 +349,13 @@ Vagrant.configure("2") do |config|
     override.vm.box = "boxen/ubuntu-24.04"
   end
 
-  # The libvirt image is a Dropbox-hosted .box file rather than a Vagrant Cloud box, so it
-  # needs a name of its own for the box collection alongside the URL it is fetched from.
-  # `vagrant box update --box bento-ubuntu-24.04-libvirt` refetches from that URL.
+  # The libvirt image is fetched from a Dropbox-hosted metadata file rather than Vagrant
+  # Cloud. The box keeps the name that metadata gives it, bento/ubuntu-24.04, because
+  # Vagrant refuses to add a box with metadata under any other name ("The box you're
+  # adding has a name different from the name you requested"). The URL is only used when
+  # no libvirt box of that name is installed yet.
   config.vm.provider "libvirt" do |lv, override|
-    override.vm.box = "bento-ubuntu-24.04-libvirt"
+    override.vm.box = "bento/ubuntu-24.04"
     override.vm.box_url = "https://www.dropbox.com/scl/fi/d4niwn337h6ozdysknunr/bento-ubuntu-24.04.json?rlkey=ygzacwgi9i73bhhqmqqaih3yj&st=q15lxfe5&dl=1"
   end
 
@@ -1344,7 +1366,127 @@ PrivateDevices=yes
 UNIT
 
     chmod 644 /etc/systemd/system/agent-proxy.service /etc/systemd/system/agent-proxy-dns.service
+
+    # The Docker proxy. Unlike the agent's proxy it runs all the time, because dockerd is
+    # pointed at it permanently: dockerd only reads its proxy settings when it starts, and
+    # restarting it at every session would stop the agent's containers (kind clusters
+    # included). What changes per session is only its filter, which agent-session sets with
+    # agent-docker-proxy-config:
+    #   open       every host (outside a session, and with external access enabled)
+    #   dockerhub  DOCKER_HUB_DOMAINS and their subdomains (--expose-dockerhub)
+    #   closed     nothing (external access disabled)
+    # dockerd goes to it over the guest's loopback, which the firewall always lets through,
+    # and the proxy's own account is exempt, so the filter is the whole of the control.
+    # Anything else that does not use dockerd (kind's containerd inside a node container,
+    # or a pull run inside a container) is not covered and stays blocked.
+    cat > /etc/agent-proxy/docker-tinyproxy.conf <<'CONF'
+# Written by the agent-proxy provisioner. The filter, /etc/agent-proxy/docker-filter, is
+# written by agent-docker-proxy-config.
+Port #{AGENT_DOCKER_PROXY_PORT}
+Listen 127.0.0.1
+Allow 127.0.0.1
+Timeout 600
+MaxClients 100
+LogLevel Connect
+DisableViaHeader Yes
+Filter "/etc/agent-proxy/docker-filter"
+FilterType ere
+FilterDefaultDeny Yes
+CONF
+
+    printf '%s\\n' #{DOCKER_HUB_DOMAINS.join(" ")} > /etc/agent-proxy/docker-hub-domains
+    chmod 644 /etc/agent-proxy/docker-hub-domains
+
+    cat > /usr/local/sbin/agent-docker-proxy-config <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+
+dir=/etc/agent-proxy
+case ${1:-} in
+  open)      echo '.' > "$dir/docker-filter.new" ;;
+  dockerhub) sed 's/[.]/[.]/g; s/^/(^|[.])/; s/$/$/' "$dir/docker-hub-domains" > "$dir/docker-filter.new" ;;
+  closed)    : > "$dir/docker-filter.new" ;;
+  *)         echo "usage: agent-docker-proxy-config open|dockerhub|closed" >&2; exit 2 ;;
+esac
+chmod 644 "$dir/docker-filter.new"
+mv "$dir/docker-filter.new" "$dir/docker-filter"
+echo "$1" > "$dir/docker-mode"
+
+# Restarted rather than reloaded, so the new filter applies at once; a pull in flight
+# when a session starts or ends is cut off and has to be retried.
+if systemctl is-enabled --quiet agent-docker-proxy.service 2>/dev/null; then
+  systemctl restart agent-docker-proxy.service
+  for _ in $(seq 1 50); do
+    ss -Hltn "sport = :#{AGENT_DOCKER_PROXY_PORT}" | grep -q . && exit 0
+    sleep 0.1
+  done
+  echo "agent-docker-proxy-config: the Docker proxy did not start; see journalctl -u agent-docker-proxy" >&2
+  exit 1
+fi
+SCRIPT
+    chown root:root /usr/local/sbin/agent-docker-proxy-config
+    chmod 755 /usr/local/sbin/agent-docker-proxy-config
+    # Not restarted here, since the service is not enabled yet; that comes below.
+    [ -e /etc/agent-proxy/docker-filter ] || /usr/local/sbin/agent-docker-proxy-config open
+
+    cat > /etc/systemd/system/agent-docker-proxy.service <<'UNIT'
+[Unit]
+Description=HTTP proxy for the agent's rootless dockerd
+After=network.target
+
+[Service]
+User=#{AGENT_PROXY_USER}
+Group=#{AGENT_PROXY_USER}
+ExecStart=/usr/bin/tinyproxy -d -c /etc/agent-proxy/docker-tinyproxy.conf
+# The same resolver configuration as agent-proxy; see agent-proxy-config.
+BindReadOnlyPaths=/etc/agent-proxy/resolv.conf:/etc/resolv.conf
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    chmod 644 /etc/systemd/system/agent-docker-proxy.service
     systemctl daemon-reload
+    systemctl enable agent-docker-proxy.service
+    systemctl restart agent-docker-proxy.service
+
+    # Points the agent's rootless dockerd at the Docker proxy. A drop-in under
+    # /etc/systemd/user applies to the agent's own docker.service without living in its
+    # home directory, where the agent could edit it. Loopback and the Docker bridges'
+    # addresses are left direct, so local registries keep working. dockerd is restarted
+    # only when the drop-in changes, since that stops its containers.
+    install -d -o root -g root -m 755 /etc/systemd/user/docker.service.d
+    cat > /etc/agent-proxy/docker-dropin.conf.new <<'DROPIN'
+# Written by the agent-proxy provisioner; see agent-docker-proxy.
+[Service]
+Environment=HTTP_PROXY=#{AGENT_DOCKER_PROXY_URL} HTTPS_PROXY=#{AGENT_DOCKER_PROXY_URL}
+Environment=NO_PROXY=localhost,127.0.0.1,::1,172.16.0.0/12
+DROPIN
+    dropin=/etc/systemd/user/docker.service.d/agent-proxy.conf
+    if ! cmp -s /etc/agent-proxy/docker-dropin.conf.new "$dropin"; then
+      install -o root -g root -m 644 /etc/agent-proxy/docker-dropin.conf.new "$dropin"
+      sudo -u #{AGENT_USER} -H env \\
+        XDG_RUNTIME_DIR=#{AGENT_RUNTIME_DIR} \\
+        DBUS_SESSION_BUS_ADDRESS=unix:path=#{AGENT_RUNTIME_DIR}/bus \\
+        sh -c 'systemctl --user daemon-reload && systemctl --user restart docker' \\
+        || echo "agent-proxy: could not restart the rootless dockerd; it picks up the proxy on its next start" >&2
+    fi
+    rm -f /etc/agent-proxy/docker-dropin.conf.new
+
+    # The proxy is on the guest's loopback, so dockerd has to share the guest's network
+    # namespace to reach it (the firewall's notes on containers assume the same). Checked
+    # rather than assumed, since a rootlesskit network namespace (slirp4netns or pasta)
+    # would make every pull fail at the proxy address instead.
+    dockerd_pid=$(pgrep -u #{AGENT_USER} -x dockerd | head -n 1 || true)
+    if [ -n "$dockerd_pid" ] && [ "$(readlink /proc/$dockerd_pid/ns/net)" != "$(readlink /proc/1/ns/net)" ]; then
+      echo "agent-proxy: WARNING: the rootless dockerd has a network namespace of its own," \\
+           "so it cannot reach the Docker proxy on 127.0.0.1:#{AGENT_DOCKER_PROXY_PORT} and pulls will fail" >&2
+    fi
 
     # Every launch script goes through this, as root, with the agent launcher to run after
     # `--`. It configures the proxy and the firewall for the session, runs the agent, and
@@ -1383,6 +1525,9 @@ UNIT
     # ask the host's resolver directly; the DNS redirect below only sees locally made
     # queries. Pulling images from a registry, by dockerd or by kind's containerd, fails
     # too: images have to be present already, or loaded with `kind load docker-image`.
+    # The exception is --expose-dockerhub, which lets dockerd (and only dockerd, through
+    # the Docker proxy) pull from Docker Hub; see agent-docker-proxy above. Pushes to
+    # Docker Hub work then too, which makes it a way to send data out.
     # The AGENT_NO_EXTERNAL_FWD chain on FORWARD applies the same policy, as a second
     # layer for when it does come first.
     #
@@ -1419,18 +1564,23 @@ nfttable=agent_egress
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
 
 disable_external_access=0
+expose_dockerhub=0
 domains=()
 
 while [ "$#" -gt 0 ]; do
   case $1 in
     --disable-external-access)
       disable_external_access=1
+      shift
+      ;;
+    --expose-dockerhub)
+      expose_dockerhub=1
       shift
       ;;
     --allow-domain)
@@ -1508,6 +1658,8 @@ cleanup() {
   if command -v nft >/dev/null 2>&1; then
     nft delete table inet $nfttable 2>/dev/null || true
   fi
+  # dockerd back to the normal network, along with everything else.
+  /usr/local/sbin/agent-docker-proxy-config open || true
 }
 
 # Runs one firewall command, and abandons the launch if it fails. The EXIT trap then
@@ -1591,6 +1743,16 @@ if [ "$disable_external_access" = 1 ]; then
   trap 'exit 129' HUP
   trap 'exit 143' TERM
   install_firewall
+  # Fatal like the firewall: a dockerd left open would be a way out the agent was not
+  # given. The EXIT trap opens it again afterwards.
+  if [ "$expose_dockerhub" = 1 ]; then
+    /usr/local/sbin/agent-docker-proxy-config dockerhub
+  else
+    /usr/local/sbin/agent-docker-proxy-config closed
+  fi
+else
+  # In case a session that was killed outright left dockerd shut in.
+  /usr/local/sbin/agent-docker-proxy-config open || true
 fi
 
 launcher_args=()

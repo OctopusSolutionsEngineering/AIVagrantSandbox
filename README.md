@@ -139,6 +139,7 @@ Both accept the same network options as the QWEN scripts:
 | `--capture-output` | flag | With `--prompt`, save the run's final output (the text of Claude's last reply, without its thinking or tool calls) to `output.txt` in the directory the script was called from. Works with or without `--stream`; not written if the run failed |
 | `--capture-session` | flag | When Claude exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked |
+| `--expose-dockerhub` | flag | Let the guest's rootless Docker pull images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
@@ -184,6 +185,7 @@ Both scripts accept optional override arguments that update the agent's configur
 | `--capture-output` | flag | With `--prompt`, save the run's final output (the text of QWEN's last reply, without its thinking or tool calls) to `output.txt` in the directory the script was called from. Works with or without `--stream`; not written if the run failed |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, in addition to the default `octopus.com` and `octopus.app` (see below) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked (see below) |
+| `--expose-dockerhub` | flag | Let the guest's rootless Docker pull images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
 | `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |
@@ -265,11 +267,12 @@ rejected, and networks created during the session work without being looked up. 
 container's connection to the outside opened before the session started is cut off too,
 because only reply-direction packets are accepted as established.
 
-**Images can't be pulled while external access is off.** Neither dockerd (`docker pull`) nor
-the containerd inside a kind node can reach a registry, so an image a deployment needs has to
-be present already: pull it from a session started with `--enable-external-access`, and load
-it into kind with `kind load docker-image IMAGE`. A pod whose image isn't loaded will sit in
-`ErrImagePull`/`ImagePullBackOff`.
+**Images can't be pulled while external access is off**, except from Docker Hub with
+`--expose-dockerhub` (see [Docker Hub pulls](#docker-hub-pulls)). Without it, neither dockerd
+(`docker pull`) nor the containerd inside a kind node can reach a registry, so an image a
+deployment needs has to be present already: pull it from a session started with
+`--enable-external-access`, and load it into kind with `kind load docker-image IMAGE`. A pod
+whose image isn't loaded will sit in `ErrImagePull`/`ImagePullBackOff`.
 
 `AGENT_NO_EXTERNAL_FWD`, a chain attached to the `filter` table's FORWARD chain, applies
 the same policy as a second layer for whenever it does come first. Both are installed and
@@ -277,12 +280,34 @@ removed together with the rest, and `nft` (the `nftables` package) is required: 
 the session doesn't start.
 
 Because only loopback is allowed, an `--ollama-host` pointing at another machine will be
-unreachable; leave Ollama on the host's localhost and pass `--expose-ollama` instead. Concurrent
+unreachable; leave Ollama on the host's localhost and pass `--expose-ollama` instead, or reach
+the other machine through the host with `--forward-remote HOST:11434`. Concurrent
 sessions share the rules and the allowlist: the first one to exit lifts the rules for the
 others, and the last one to start sets the allowlist for all of them.
 
 Arguments are left alone when not passed, which is how the IDE typically calls these scripts.
 An unrecognized argument causes an error and non-zero exit.
+
+### Docker Hub pulls
+
+With external access disabled, image pulls fail too, so images have to be in the guest
+already. `--expose-dockerhub` makes an exception for Docker Hub. The agent's rootless
+`dockerd` always sends its registry traffic through a second tinyproxy, `agent-docker-proxy`
+on `127.0.0.1:8889`, set in `/etc/systemd/user/docker.service.d/agent-proxy.conf`. Outside a
+session, and with `--enable-external-access`, that proxy lets everything through. With external
+access disabled, it refuses everything, or with `--expose-dockerhub`, it reaches only the Docker
+Hub domains (`DOCKER_HUB_DOMAINS` in the `Vagrantfile`). Only the proxy's filter changes per
+session, so `dockerd` is never restarted and running containers are left alone.
+
+Things to be aware of:
+
+- This covers `docker pull`, `docker run` and the base images in `docker build`, which `dockerd`
+  fetches itself. It doesn't cover pulls made from inside containers, such as kind's
+  containerd. For kind, pull with Docker and then use `kind load docker-image`.
+- Pushes to Docker Hub work as well, so this gives the agent a way to send data out.
+- Docker changes the hosts that serve image layers from time to time. If a pull fails at the
+  layer download, `journalctl -u agent-docker-proxy` shows which host was refused. Add it to
+  `DOCKER_HUB_DOMAINS` and run `vagrant provision --provision-with agent-proxy`.
 
 # Configuring IDE MCP server
 

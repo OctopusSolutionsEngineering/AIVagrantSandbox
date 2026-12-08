@@ -12,6 +12,10 @@ if (-not $env:VAGRANT_DOTFILE_PATH) { $env:VAGRANT_DOTFILE_PATH = Join-Path $HOM
 # --expose-azurite forwards the Azurite emulator's ports on the host (10000-10002: blob,
 # queue and table storage) into the guest; they are not forwarded otherwise.
 $enableExternalAccess = $false
+# With --expose-dockerhub, the guest's rootless dockerd can pull images from Docker Hub
+# while external access is disabled (the agent itself still cannot reach it). Pushes work
+# too, so it is also a way to send data out. See qwen.sh and the Vagrantfile.
+$exposeDockerHub = $false
 $exposeAzurite = $false
 
 # With --prompt (or -p), Claude Code runs the prompt non-interactively (`claude -p`),
@@ -109,6 +113,10 @@ while ($i -lt $args.Count) {
         $enableExternalAccess = $true
         $i += 1
     }
+    elseif ($arg -eq '--expose-dockerhub') {
+        $exposeDockerHub = $true
+        $i += 1
+    }
     elseif ($arg -eq '--expose-azurite') {
         $exposeAzurite = $true
         $i += 1
@@ -181,7 +189,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -288,6 +296,15 @@ $sessionArgs = ''
 if (-not $enableExternalAccess) {
     Write-Host 'External network access disabled for the agent (loopback, ssh and the domain proxy only)'
     $sessionArgs += ' --disable-external-access'
+}
+if ($exposeDockerHub) {
+    if ($enableExternalAccess) {
+        [Console]::Error.WriteLine("claude.ps1: --expose-dockerhub has no effect with --enable-external-access, which already lets Docker pull from anywhere")
+    }
+    else {
+        Write-Host 'Docker Hub reachable by the guest''s dockerd, for image pulls (and pushes)'
+        $sessionArgs += ' --expose-dockerhub'
+    }
 }
 if ($allowDomains.Count -gt 0) {
     Write-Host "Domains reachable through the proxy: $($allowDomains -join ' ')"

@@ -39,6 +39,10 @@ capture_output=0
 # With --expose-azurite, the Azurite emulator's ports on the host (10000-10002: blob, queue
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
 # reach the host services it is given.
+# With --expose-dockerhub, the guest's rootless dockerd can pull images from Docker Hub
+# while external access is disabled (the agent itself still cannot reach it). Pushes work
+# too, so it is also a way to send data out. See agent-docker-proxy in the Vagrantfile.
+expose_dockerhub=0
 expose_azurite=0
 
 # With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
@@ -123,6 +127,10 @@ while [ $# -gt 0 ]; do
          capture_output=1
          shift
           ;;
+      --expose-dockerhub)
+         expose_dockerhub=1
+         shift
+          ;;
       --expose-azurite)
          expose_azurite=1
          shift
@@ -158,7 +166,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-output, --expose-dockerhub, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -315,6 +323,14 @@ session_args=
 if [ "$enable_external_access" = 0 ]; then
   echo "External network access disabled for the agent (loopback, ssh and the domain proxy only)"
   session_args="$session_args --disable-external-access"
+fi
+if [ "$expose_dockerhub" = 1 ]; then
+  if [ "$enable_external_access" = 1 ]; then
+    echo "$(basename "$0"): --expose-dockerhub has no effect with --enable-external-access, which already lets Docker pull from anywhere" >&2
+  else
+    echo "Docker Hub reachable by the guest's dockerd, for image pulls (and pushes)"
+    session_args="$session_args --expose-dockerhub"
+  fi
 fi
 if [ "${#allow_domains[@]}" -gt 0 ]; then
   echo "Domains reachable through the proxy: ${allow_domains[*]}"
