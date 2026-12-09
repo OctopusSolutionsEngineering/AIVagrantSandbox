@@ -774,9 +774,18 @@ JSON
     # qwen.ps1 rewrite this file at the start of every session: with the servers given by
     # --allow-mcp-server as mcp.allowed and no deny-all rule, or as it is here without them.
     # This is the state for a qwen started any other way.
+    #
+    # permissions.deny blocks every git command the agent runs through the shell tool
+    # (Bash is qwen's name for it in rules). A rule without the Bash(...) wrapper would be
+    # read as the name of a tool, and match nothing. Deny rules come first in qwen, ahead
+    # of ask and allow, and the lists from every settings file are combined, so the
+    # user's and the workspace's settings cannot take it out.
     install -d -o root -g root -m 755 /etc/qwen-code
     cat > /etc/qwen-code/settings.json <<'JSON'
 {
+  "permissions": {
+    "deny": ["Bash(git *)"]
+  },
   "mcp": {
     "allowed": [],
     "excluded": ["*"]

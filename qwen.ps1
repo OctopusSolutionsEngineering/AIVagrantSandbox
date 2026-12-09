@@ -548,7 +548,8 @@ if ($allowedMcpServers.Count -gt 0) { Write-Host "MCP servers allowed: $($allowe
 else { Write-Host 'MCP servers allowed: none (see --allow-mcp-server)' }
 # With no server allowed, mcp.excluded ["*"] also denies them all. See qwen.sh.
 $mcpDenyAll = if ($allowedMcpServers.Count -gt 0) { '' } else { ",`n    `"excluded`": [`"*`"]" }
-$qwenPolicyJson = "{`n  `"mcp`": {`n    `"allowed`": [$mcpAllowedJson]$mcpDenyAll`n  }`n}`n"
+# permissions.deny must match the Vagrantfile's: it blocks git through the shell tool.
+$qwenPolicyJson = "{`n  `"permissions`": {`n    `"deny`": [`"Bash(git *)`"]`n  },`n  `"mcp`": {`n    `"allowed`": [$mcpAllowedJson]$mcpDenyAll`n  }`n}`n"
 $qwenPolicyB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($qwenPolicyJson))
 $qwenPolicy = '/etc/qwen-code/settings.json'
 $launchCmd = "sudo install -d -o root -g root -m 755 /etc/qwen-code && echo $qwenPolicyB64 | base64 -d | sudo tee $qwenPolicy.new >/dev/null && sudo chmod 444 $qwenPolicy.new && sudo mv -f $qwenPolicy.new $qwenPolicy || { echo 'qwen.ps1: could not write $qwenPolicy' >&2; exit 1; }; $launchCmd"
