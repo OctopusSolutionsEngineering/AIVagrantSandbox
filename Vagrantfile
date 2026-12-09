@@ -768,14 +768,18 @@ JSON
 
     # Qwen Code's system settings, its counterpart to managed-settings.json: merged over
     # the user's and the workspace's settings, and root-owned, so the agent cannot edit
-    # it. An empty mcp.allowed lets no MCP server start. qwen.sh and qwen.ps1 rewrite this
-    # file at the start of every session with the servers given by --allow-mcp-server (and
-    # an empty list again without it); this is the state for a qwen started any other way.
+    # it. An empty mcp.allowed lets no MCP server start, and mcp.excluded ["*"] denies
+    # them all as well: qwen adds the user's and the workspace's mcp.allowed entries to the
+    # list here, but an exclusion wins over any of them and cannot be taken out. qwen.sh and
+    # qwen.ps1 rewrite this file at the start of every session: with the servers given by
+    # --allow-mcp-server as mcp.allowed and no deny-all rule, or as it is here without them.
+    # This is the state for a qwen started any other way.
     install -d -o root -g root -m 755 /etc/qwen-code
     cat > /etc/qwen-code/settings.json <<'JSON'
 {
   "mcp": {
-    "allowed": []
+    "allowed": [],
+    "excluded": ["*"]
   }
 }
 JSON
