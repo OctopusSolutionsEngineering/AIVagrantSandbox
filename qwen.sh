@@ -97,6 +97,25 @@ add_forward_ports() {
 # loopback reaches PORT on HOST, e.g. --forward-remote 192.168.1.147:11434 for an Ollama
 # elsewhere on the LAN. The connection to HOST is made by ssh on the host, not from the
 # guest, so it works with external access disabled, and HOST is resolved by the host.
+# MCP servers qwen may start, from each --allow-mcp-server (repeatable; a value may also be
+# a comma-separated list). They become mcp.allowed in the guest's root-owned
+# /etc/qwen-code/settings.json, which is rewritten for every session, so with none given
+# no MCP server starts. A name may be a glob such as "*puppeteer*", as qwen allows.
+allowed_mcp_servers=()
+add_allowed_mcp_servers() {
+  local IFS=, s
+  for s in $1; do
+    s=${s#"${s%%[![:space:]]*}"}
+    s=${s%"${s##*[![:space:]]}"}
+    [ -n "$s" ] || continue
+    if ! [[ $s =~ ^[A-Za-z0-9_.*-]+$ ]]; then
+      echo "qwen.sh: --allow-mcp-server: '$s' is not an MCP server name (letters, digits, '_', '.', '-' and '*')" >&2
+      exit 1
+    fi
+    allowed_mcp_servers+=("$s")
+  done
+}
+
 forward_remotes=()
 add_forward_remotes() {
   local parts r gport host port p
@@ -173,6 +192,11 @@ while [ $# -gt 0 ]; do
            shift
          fi
           ;;
+      --allow-mcp-server)
+         [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
+         add_allowed_mcp_servers "$2"
+         shift 2
+          ;;
       --forward-remote)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
          add_forward_remotes "$2"
@@ -196,7 +220,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -499,6 +523,28 @@ for port in ${forward_guest_ports[@]+"${forward_guest_ports[@]}"}; do
   extra_forwards+=(-L "127.0.0.1:$port:127.0.0.1:$port")
 done
 [ -z "$shown_ports" ] || echo "Guest ports forwarded to the host:$shown_ports"
+
+# The session's MCP policy, written before qwen starts. Names were limited to a safe set
+# of characters above, so they go into the JSON as they are; the whole file travels
+# base64-encoded all the same, so that the glob's "*" never meets the guest shell. It is
+# written to a temporary name and moved into place, so qwen never reads half a file.
+# Sessions share the file: a session started while another is running changes the policy
+# the first one sees if it reloads its MCP servers.
+mcp_allowed_json=
+for s in ${allowed_mcp_servers[@]+"${allowed_mcp_servers[@]}"}; do
+  mcp_allowed_json="$mcp_allowed_json${mcp_allowed_json:+, }\"$s\""
+done
+if [ "${#allowed_mcp_servers[@]}" -gt 0 ]; then
+  echo "MCP servers allowed: ${allowed_mcp_servers[*]}"
+else
+  echo "MCP servers allowed: none (see --allow-mcp-server)"
+fi
+qwen_policy_b64=$(printf '{\n  "mcp": {\n    "allowed": [%s]\n  }\n}\n' "$mcp_allowed_json" | base64 | tr -d '\n')
+qwen_policy=/etc/qwen-code/settings.json
+launch_cmd="sudo install -d -o root -g root -m 755 /etc/qwen-code \
+  && echo $qwen_policy_b64 | base64 -d | sudo tee $qwen_policy.new >/dev/null \
+  && sudo chmod 444 $qwen_policy.new && sudo mv -f $qwen_policy.new $qwen_policy \
+  || { echo 'qwen.sh: could not write $qwen_policy' >&2; exit 1; }; $launch_cmd"
 
 # Transcripts the run writes are newer than this, give or take clock drift between the
 # host and the guest, which the few seconds of slack cover.

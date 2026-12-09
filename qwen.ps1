@@ -89,6 +89,22 @@ function Add-ForwardPorts([string] $flag, [string] $value) {
 # Each becomes -R GUEST_PORT:HOST:PORT, so GUEST_PORT (PORT when left out) on the guest's
 # loopback reaches PORT on HOST. The connection to HOST is made by ssh on the host, not
 # from the guest, so it works with external access disabled. See qwen.sh.
+# MCP servers qwen may start, from each --allow-mcp-server (repeatable; a value may also be
+# a comma-separated list). They become mcp.allowed in the guest's root-owned
+# /etc/qwen-code/settings.json, rewritten for every session. See qwen.sh.
+$allowedMcpServers = @()
+function Add-AllowedMcpServers([string] $value) {
+    foreach ($s in $value.Split(',')) {
+        $s = $s.Trim()
+        if ($s -eq '') { continue }
+        if ($s -cnotmatch '^[A-Za-z0-9_.*-]+$') {
+            [Console]::Error.WriteLine("qwen.ps1: --allow-mcp-server: '$s' is not an MCP server name (letters, digits, '_', '.', '-' and '*')")
+            exit 1
+        }
+        $script:allowedMcpServers += $s
+    }
+}
+
 $forwardRemotes = @()
 function Add-ForwardRemotes([string] $value) {
     foreach ($r in $value.Split(',')) {
@@ -176,6 +192,15 @@ while ($i -lt $args.Count) {
          }
          continue
      }
+     if ($arg -eq '--allow-mcp-server') {
+         if ($i + 1 -ge $args.Count) {
+             [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
+             exit 1
+         }
+         Add-AllowedMcpServers ([string] $args[$i + 1])
+         $i += 2
+         continue
+     }
      if ($arg -eq '--forward-remote') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
@@ -208,7 +233,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -515,6 +540,16 @@ foreach ($port in $forwardGuestPorts) {
     $extraForwards += @('-L', "127.0.0.1:${port}:127.0.0.1:${port}")
 }
 if ($shownPorts.Count -gt 0) { Write-Host "Guest ports forwarded to the host: $($shownPorts -join ' ')" }
+
+# The session's MCP policy, written before qwen starts. See qwen.sh; the commands must stay
+# the same in both scripts.
+$mcpAllowedJson = ($allowedMcpServers | ForEach-Object { "`"$_`"" }) -join ', '
+if ($allowedMcpServers.Count -gt 0) { Write-Host "MCP servers allowed: $($allowedMcpServers -join ' ')" }
+else { Write-Host 'MCP servers allowed: none (see --allow-mcp-server)' }
+$qwenPolicyJson = "{`n  `"mcp`": {`n    `"allowed`": [$mcpAllowedJson]`n  }`n}`n"
+$qwenPolicyB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($qwenPolicyJson))
+$qwenPolicy = '/etc/qwen-code/settings.json'
+$launchCmd = "sudo install -d -o root -g root -m 755 /etc/qwen-code && echo $qwenPolicyB64 | base64 -d | sudo tee $qwenPolicy.new >/dev/null && sudo chmod 444 $qwenPolicy.new && sudo mv -f $qwenPolicy.new $qwenPolicy || { echo 'qwen.ps1: could not write $qwenPolicy' >&2; exit 1; }; $launchCmd"
 
 # Transcripts the run writes are newer than this; the slack covers host/guest clock drift.
 $sessionSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 5

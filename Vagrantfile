@@ -783,6 +783,22 @@ JSON
     chown root:root /etc/claude-code/managed-settings.json
     chmod 444 /etc/claude-code/managed-settings.json
 
+    # Qwen Code's system settings, its counterpart to managed-settings.json: merged over
+    # the user's and the workspace's settings, and root-owned, so the agent cannot edit
+    # it. An empty mcp.allowed lets no MCP server start. qwen.sh and qwen.ps1 rewrite this
+    # file at the start of every session with the servers given by --allow-mcp-server (and
+    # an empty list again without it); this is the state for a qwen started any other way.
+    install -d -o root -g root -m 755 /etc/qwen-code
+    cat > /etc/qwen-code/settings.json <<'JSON'
+{
+  "mcp": {
+    "allowed": []
+  }
+}
+JSON
+    chown root:root /etc/qwen-code/settings.json
+    chmod 444 /etc/qwen-code/settings.json
+
     mkdir -p #{AGENT_HOME}/.claude
     cat > #{AGENT_HOME}/.claude/settings.json <<'JSON'
 {
