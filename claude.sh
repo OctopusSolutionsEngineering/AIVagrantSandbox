@@ -86,8 +86,11 @@ add_forward_ports() {
 # given no MCP server starts. claude allows only letters, digits, "-" and "_" in a name.
 allowed_mcp_servers=()
 add_allowed_mcp_servers() {
-  local IFS=, s
-  for s in $1; do
+  # Split with read rather than an unquoted $1, which would also expand a glob such as
+  # "*puppeteer*" against the files in the current directory.
+  local s parts=()
+  IFS=, read -r -a parts <<< "$1"
+  for s in ${parts[@]+"${parts[@]}"}; do
     s=${s#"${s%%[![:space:]]*}"}
     s=${s%"${s##*[![:space:]]}"}
     [ -n "$s" ] || continue
