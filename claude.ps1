@@ -13,8 +13,9 @@ if (-not $env:VAGRANT_DOTFILE_PATH) { $env:VAGRANT_DOTFILE_PATH = Join-Path $HOM
 # queue and table storage) into the guest; they are not forwarded otherwise.
 $enableExternalAccess = $false
 # With --expose-dockerhub, the guest's rootless dockerd can pull images from Docker Hub
-# while external access is disabled (the agent itself still cannot reach it). Pushes work
-# too, so it is also a way to send data out. See qwen.sh and the Vagrantfile.
+# while external access is disabled (the agent itself still cannot reach it). It pulls
+# through a mirror that refuses pushes, so it is not a way to send data out. See qwen.sh
+# and the Vagrantfile.
 $exposeDockerHub = $false
 $exposeAzurite = $false
 
@@ -330,7 +331,7 @@ if ($exposeDockerHub) {
         [Console]::Error.WriteLine("claude.ps1: --expose-dockerhub has no effect with --enable-external-access, which already lets Docker pull from anywhere")
     }
     else {
-        Write-Host 'Docker Hub reachable by the guest''s dockerd, for image pulls (and pushes)'
+        Write-Host 'Docker Hub reachable by the guest''s dockerd, for image pulls only'
         $sessionArgs += ' --expose-dockerhub'
     }
 }

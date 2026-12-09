@@ -53,8 +53,9 @@ capture_session=0
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
 # reach the host services it is given.
 # With --expose-dockerhub, the guest's rootless dockerd can pull images from Docker Hub
-# while external access is disabled (the agent itself still cannot reach it). Pushes work
-# too, so it is also a way to send data out. See agent-docker-proxy in the Vagrantfile.
+# while external access is disabled (the agent itself still cannot reach it). It pulls
+# through a mirror that refuses pushes, so it is not a way to send data out. See
+# DOCKER_HUB_MIRROR_PORT in the Vagrantfile.
 expose_dockerhub=0
 expose_azurite=0
 
@@ -409,7 +410,7 @@ if [ "$expose_dockerhub" = 1 ]; then
   if [ "$enable_external_access" = 1 ]; then
     echo "$(basename "$0"): --expose-dockerhub has no effect with --enable-external-access, which already lets Docker pull from anywhere" >&2
   else
-    echo "Docker Hub reachable by the guest's dockerd, for image pulls (and pushes)"
+    echo "Docker Hub reachable by the guest's dockerd, for image pulls only"
     session_args="$session_args --expose-dockerhub"
   fi
 fi

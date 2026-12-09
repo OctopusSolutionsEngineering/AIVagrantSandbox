@@ -113,22 +113,22 @@ AGENT_PROXY_URL      = "http://127.0.0.1:#{AGENT_PROXY_PORT}"
 # A second tinyproxy, run as the same account, that the agent's rootless dockerd always
 # sends its registry traffic through (see agent-docker-proxy in the "agent-proxy"
 # provisioner). Outside a session, and in sessions with external access enabled, it lets
-# everything through; with external access disabled it refuses everything, unless the
-# session was given --expose-dockerhub, when it reaches DOCKER_HUB_DOMAINS alone. Each
-# entry also covers its subdomains, so docker.io covers registry-1. (pulls and pushes),
-# auth. and index.; the others are the CDNs and storage buckets Docker Hub redirects
-# image layers to, after https://docs.docker.com/desktop/setup/allow-list/. Docker
-# changes these from time to time: a pull that fails at the layer download with a 403
-# from the proxy means one is missing (journalctl -u agent-docker-proxy names it).
+# everything through; with external access disabled it refuses everything.
 AGENT_DOCKER_PROXY_PORT = 8889
 AGENT_DOCKER_PROXY_URL  = "http://127.0.0.1:#{AGENT_DOCKER_PROXY_PORT}"
-DOCKER_HUB_DOMAINS = %w[
-  docker.io
-  production.cloudflare.docker.com
-  production.cloudfront.docker.com
-  docker-images-prod.r2.cloudflarestorage.com
-  docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
-].freeze
+
+# A pull-through mirror of Docker Hub (the registry from distribution, in proxy mode),
+# which is how --expose-dockerhub lets images be pulled without letting them be pushed.
+# dockerd reaches Docker Hub through it and never directly: in such a session the Docker
+# proxy above stays closed, and only the mirror, run as the firewall-exempt proxy
+# account, goes out. A registry in proxy mode refuses pushes, so pulls are all that get
+# through. dockerd is pointed at it with --registry-mirror, which applies to Docker Hub
+# images alone; it falls back to Docker Hub itself when the mirror is not running, which
+# is how pulls keep working outside a session. It runs only during a session with
+# --expose-dockerhub (see agent-docker-proxy-config), and keeps its cache between them.
+DOCKER_HUB_MIRROR_PORT = 5100
+DOCKER_HUB_MIRROR_URL  = "http://127.0.0.1:#{DOCKER_HUB_MIRROR_PORT}"
+DOCKER_HUB_MIRROR_DIR  = "/var/lib/agent-docker-mirror"
 
 # Credentials read from the host environment and pushed into the guest as root-owned
 # files under /etc, one per variable. ANTHROPIC_API_KEY is handled on its own below
@@ -1275,11 +1275,16 @@ WRAPPER
 #!/bin/bash
     set -euo pipefail
 
-    if ! [ -x /usr/bin/tinyproxy ] || ! [ -x /usr/sbin/dnsmasq ] || ! [ -x /usr/sbin/nft ]; then
+    if ! [ -x /usr/bin/tinyproxy ] || ! [ -x /usr/sbin/dnsmasq ] || ! [ -x /usr/sbin/nft ] ||
+       ! [ -x /usr/bin/docker-registry ]; then
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -y
-      apt-get install -y tinyproxy-bin dnsmasq-base iptables iproute2 nftables
+      apt-get install -y tinyproxy-bin dnsmasq-base iptables iproute2 nftables docker-registry
     fi
+    # docker-registry is only here for the binary; its stock service would run a second,
+    # ordinary registry on port 5000. The Docker Hub mirror has a unit of its own below.
+    systemctl disable --now docker-registry.service 2>/dev/null || true
+    systemctl mask docker-registry.service
 
     # A system account of its own, with no shell and no home, so that exempting it from
     # the firewall exempts the proxy and nothing else.
@@ -1419,7 +1424,7 @@ UNIT
     # included). What changes per session is only its filter, which agent-session sets with
     # agent-docker-proxy-config:
     #   open       every host (outside a session, and with external access enabled)
-    #   dockerhub  DOCKER_HUB_DOMAINS and their subdomains (--expose-dockerhub)
+    #   dockerhub  nothing, with the Docker Hub mirror running (--expose-dockerhub)
     #   closed     nothing (external access disabled)
     # dockerd goes to it over the guest's loopback, which the firewall always lets through,
     # and the proxy's own account is exempt, so the filter is the whole of the control.
@@ -1440,8 +1445,51 @@ FilterType ere
 FilterDefaultDeny Yes
 CONF
 
-    printf '%s\\n' #{DOCKER_HUB_DOMAINS.join(" ")} > /etc/agent-proxy/docker-hub-domains
-    chmod 644 /etc/agent-proxy/docker-hub-domains
+    # The Docker Hub mirror; see DOCKER_HUB_MIRROR_PORT at the top of the Vagrantfile. Not
+    # enabled: agent-docker-proxy-config starts it for a session with --expose-dockerhub
+    # and stops it again. Its cache stays in DOCKER_HUB_MIRROR_DIR between sessions,
+    # owned by the proxy account, so the agent cannot plant images in it. It pulls
+    # anonymously, so Docker Hub's anonymous rate limits apply.
+    rm -f /etc/agent-proxy/docker-hub-domains
+    install -d -o #{AGENT_PROXY_USER} -g #{AGENT_PROXY_USER} -m 700 #{DOCKER_HUB_MIRROR_DIR}
+    cat > /etc/agent-proxy/docker-mirror.yml <<'CONF'
+# Written by the agent-proxy provisioner; see agent-docker-mirror.
+version: 0.1
+log:
+  level: info
+storage:
+  filesystem:
+    rootdirectory: #{DOCKER_HUB_MIRROR_DIR}
+  delete:
+    enabled: true
+http:
+  addr: 127.0.0.1:#{DOCKER_HUB_MIRROR_PORT}
+proxy:
+  remoteurl: https://registry-1.docker.io
+CONF
+    chmod 644 /etc/agent-proxy/docker-mirror.yml
+
+    cat > /etc/systemd/system/agent-docker-mirror.service <<'UNIT'
+[Unit]
+Description=Pull-through mirror of Docker Hub for the agent's rootless dockerd
+After=network.target
+
+[Service]
+User=#{AGENT_PROXY_USER}
+Group=#{AGENT_PROXY_USER}
+ExecStart=/usr/bin/docker-registry serve /etc/agent-proxy/docker-mirror.yml
+# The same resolver configuration as agent-proxy; see agent-proxy-config.
+BindReadOnlyPaths=/etc/agent-proxy/resolv.conf:/etc/resolv.conf
+ReadWritePaths=#{DOCKER_HUB_MIRROR_DIR}
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UNIT
+    chmod 644 /etc/systemd/system/agent-docker-mirror.service
+    systemctl daemon-reload
 
     cat > /usr/local/sbin/agent-docker-proxy-config <<'SCRIPT'
 #!/bin/bash
@@ -1449,10 +1497,9 @@ set -euo pipefail
 
 dir=/etc/agent-proxy
 case ${1:-} in
-  open)      echo '.' > "$dir/docker-filter.new" ;;
-  dockerhub) sed 's/[.]/[.]/g; s/^/(^|[.])/; s/$/$/' "$dir/docker-hub-domains" > "$dir/docker-filter.new" ;;
-  closed)    : > "$dir/docker-filter.new" ;;
-  *)         echo "usage: agent-docker-proxy-config open|dockerhub|closed" >&2; exit 2 ;;
+  open)             echo '.' > "$dir/docker-filter.new" ;;
+  dockerhub|closed) : > "$dir/docker-filter.new" ;;
+  *)                echo "usage: agent-docker-proxy-config open|dockerhub|closed" >&2; exit 2 ;;
 esac
 chmod 644 "$dir/docker-filter.new"
 mv "$dir/docker-filter.new" "$dir/docker-filter"
@@ -1462,12 +1509,33 @@ echo "$1" > "$dir/docker-mode"
 # when a session starts or ends is cut off and has to be retried.
 if systemctl is-enabled --quiet agent-docker-proxy.service 2>/dev/null; then
   systemctl restart agent-docker-proxy.service
+  started=0
   for _ in $(seq 1 50); do
-    ss -Hltn "sport = :#{AGENT_DOCKER_PROXY_PORT}" | grep -q . && exit 0
+    ss -Hltn "sport = :#{AGENT_DOCKER_PROXY_PORT}" | grep -q . && { started=1; break; }
     sleep 0.1
   done
-  echo "agent-docker-proxy-config: the Docker proxy did not start; see journalctl -u agent-docker-proxy" >&2
-  exit 1
+  if [ "$started" = 0 ]; then
+    echo "agent-docker-proxy-config: the Docker proxy did not start; see journalctl -u agent-docker-proxy" >&2
+    exit 1
+  fi
+fi
+
+# The Docker Hub mirror runs in dockerhub mode alone: it is dockerd's only way to Docker
+# Hub then, and the only way in which an image can come from there but not go back.
+# Stopped in the other modes, where dockerd falls back from it to Docker Hub directly,
+# through the proxy (open) or not at all (closed).
+if [ -e /etc/systemd/system/agent-docker-mirror.service ]; then
+  if [ "$1" = dockerhub ]; then
+    systemctl start agent-docker-mirror.service
+    for _ in $(seq 1 50); do
+      ss -Hltn "sport = :#{DOCKER_HUB_MIRROR_PORT}" | grep -q . && exit 0
+      sleep 0.1
+    done
+    echo "agent-docker-proxy-config: the Docker Hub mirror did not start; see journalctl -u agent-docker-mirror" >&2
+    exit 1
+  else
+    systemctl stop agent-docker-mirror.service
+  fi
 fi
 SCRIPT
     chown root:root /usr/local/sbin/agent-docker-proxy-config
@@ -1504,16 +1572,24 @@ UNIT
     # Points the agent's rootless dockerd at the Docker proxy. A drop-in under
     # /etc/systemd/user applies to the agent's own docker.service without living in its
     # home directory, where the agent could edit it. Loopback and the Docker bridges'
-    # addresses are left direct, so local registries keep working. dockerd is restarted
-    # only when the drop-in changes, since that stops its containers.
+    # addresses are left direct, so local registries keep working, the Docker Hub mirror
+    # among them. The mirror is passed with --registry-mirror, which means restating the
+    # ExecStart that dockerd-rootless-setuptool.sh writes (it has no flags of its own); a
+    # registry-mirrors entry in the agent's own daemon.json would clash with it and stop
+    # dockerd from starting. dockerd is restarted only when the drop-in changes, since
+    # that stops its containers.
     install -d -o root -g root -m 755 /etc/systemd/user/docker.service.d
     cat > /etc/agent-proxy/docker-dropin.conf.new <<'DROPIN'
 # Written by the agent-proxy provisioner; see agent-docker-proxy.
 [Service]
 Environment=HTTP_PROXY=#{AGENT_DOCKER_PROXY_URL} HTTPS_PROXY=#{AGENT_DOCKER_PROXY_URL}
 Environment=NO_PROXY=localhost,127.0.0.1,::1,172.16.0.0/12
+ExecStart=
+ExecStart=/usr/bin/dockerd-rootless.sh --registry-mirror=#{DOCKER_HUB_MIRROR_URL}
 DROPIN
     dropin=/etc/systemd/user/docker.service.d/agent-proxy.conf
+    [ -x /usr/bin/dockerd-rootless.sh ] || echo "agent-proxy: WARNING: /usr/bin/dockerd-rootless.sh is missing," \
+      "so the rootless dockerd will not start with the ExecStart in $dropin" >&2
     if ! cmp -s /etc/agent-proxy/docker-dropin.conf.new "$dropin"; then
       install -o root -g root -m 644 /etc/agent-proxy/docker-dropin.conf.new "$dropin"
       sudo -u #{AGENT_USER} -H env \\
@@ -1572,8 +1648,8 @@ DROPIN
     # queries. Pulling images from a registry, by dockerd or by kind's containerd, fails
     # too: images have to be present already, or loaded with `kind load docker-image`.
     # The exception is --expose-dockerhub, which lets dockerd (and only dockerd, through
-    # the Docker proxy) pull from Docker Hub; see agent-docker-proxy above. Pushes to
-    # Docker Hub work then too, which makes it a way to send data out.
+    # the Docker Hub mirror) pull from Docker Hub; see DOCKER_HUB_MIRROR_PORT. The mirror
+    # refuses pushes, so it is not a way to send data out.
     # The AGENT_NO_EXTERNAL_FWD chain on FORWARD applies the same policy, as a second
     # layer for when it does come first.
     #

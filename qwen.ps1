@@ -51,8 +51,9 @@ $captureSession = $false
 # and table storage) are forwarded into the guest. Off by default, so the agent can only
 # reach the host services it is given.
 # With --expose-dockerhub, the guest's rootless dockerd can pull images from Docker Hub
-# while external access is disabled (the agent itself still cannot reach it). Pushes work
-# too, so it is also a way to send data out. See qwen.sh and the Vagrantfile.
+# while external access is disabled (the agent itself still cannot reach it). It pulls
+# through a mirror that refuses pushes, so it is not a way to send data out. See qwen.sh
+# and the Vagrantfile.
 $exposeDockerHub = $false
 $exposeAzurite = $false
 
@@ -435,7 +436,7 @@ if ($exposeDockerHub) {
         [Console]::Error.WriteLine("qwen.ps1: --expose-dockerhub has no effect with --enable-external-access, which already lets Docker pull from anywhere")
     }
     else {
-        Write-Host 'Docker Hub reachable by the guest''s dockerd, for image pulls (and pushes)'
+        Write-Host 'Docker Hub reachable by the guest''s dockerd, for image pulls only'
         $sessionArgs += ' --expose-dockerhub'
     }
 }
