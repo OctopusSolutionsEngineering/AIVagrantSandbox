@@ -74,6 +74,22 @@ function Add-ForwardPorts([string] $flag, [string] $value) {
         else { $script:forwardGuestPorts += [int] $p }
     }
 }
+# MCP servers claude may start, from each --allow-mcp-server (repeatable; a value may also
+# be a comma-separated list). They become allowedMcpServers in the guest's root-owned
+# /etc/claude-code/managed-settings.json, updated for every session. See claude.sh.
+$allowedMcpServers = @()
+function Add-AllowedMcpServers([string] $value) {
+    foreach ($s in $value.Split(',')) {
+        $s = $s.Trim()
+        if ($s -eq '') { continue }
+        if ($s -cnotmatch '^[A-Za-z0-9_-]+$') {
+            [Console]::Error.WriteLine("claude.ps1: --allow-mcp-server: '$s' is not an MCP server name (letters, digits, '-' and '_')")
+            exit 1
+        }
+        $script:allowedMcpServers += $s
+    }
+}
+
 # Services on other machines to reach from the guest, from each --forward-remote
 # (repeatable; a value may also be a comma-separated list), as [GUEST_PORT:]HOST:PORT.
 # Each becomes -R GUEST_PORT:HOST:PORT, so GUEST_PORT (PORT when left out) on the guest's
@@ -124,6 +140,14 @@ while ($i -lt $args.Count) {
     elseif ($arg -eq '--expose-azurite') {
         $exposeAzurite = $true
         $i += 1
+    }
+    elseif ($arg -eq '--allow-mcp-server') {
+        if ($i + 1 -ge $args.Count) {
+            [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
+            exit 1
+        }
+        Add-AllowedMcpServers ([string] $args[$i + 1])
+        $i += 2
     }
     elseif ($arg -eq '--forward-remote') {
         if ($i + 1 -ge $args.Count) {
@@ -193,7 +217,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-octopus, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-octopus, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -418,6 +442,15 @@ elseif ($guestCopy -ne '') {
     # In text mode claude prints nothing but the final result, so the copy is that result.
     $launchCmd = "set -o pipefail; $($launchCmd -replace '^exec ', '') | tee $guestCopy"
 }
+
+# The session's MCP policy, set before claude starts. See claude.sh; the commands must stay
+# the same in both scripts.
+$mcpAllowedJson = ($allowedMcpServers | ForEach-Object { "{`"serverName`": `"$_`"}" }) -join ', '
+if ($allowedMcpServers.Count -gt 0) { Write-Host "MCP servers allowed: $($allowedMcpServers -join ' ')" }
+else { Write-Host 'MCP servers allowed: none (see --allow-mcp-server)' }
+$mcpAllowedB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("[$mcpAllowedJson]"))
+$claudePolicy = '/etc/claude-code/managed-settings.json'
+$launchCmd = "echo $mcpAllowedB64 | base64 -d | jq --slurpfile a /dev/stdin '.allowedMcpServers = `$a[0]' $claudePolicy | sudo tee $claudePolicy.new >/dev/null && sudo chmod 444 $claudePolicy.new && sudo mv -f $claudePolicy.new $claudePolicy || { echo 'claude.ps1: could not update $claudePolicy' >&2; exit 1; }; $launchCmd"
 
 # Transcripts the run writes are newer than this; the slack covers host/guest clock drift.
 $sessionSince = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 5

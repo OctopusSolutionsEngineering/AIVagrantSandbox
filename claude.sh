@@ -80,6 +80,25 @@ add_forward_ports() {
     fi
   done
 }
+# MCP servers claude may start, from each --allow-mcp-server (repeatable; a value may also
+# be a comma-separated list). They become allowedMcpServers in the guest's root-owned
+# /etc/claude-code/managed-settings.json, which is updated for every session, so with none
+# given no MCP server starts. claude allows only letters, digits, "-" and "_" in a name.
+allowed_mcp_servers=()
+add_allowed_mcp_servers() {
+  local IFS=, s
+  for s in $1; do
+    s=${s#"${s%%[![:space:]]*}"}
+    s=${s%"${s##*[![:space:]]}"}
+    [ -n "$s" ] || continue
+    if ! [[ $s =~ ^[A-Za-z0-9_-]+$ ]]; then
+      echo "claude.sh: --allow-mcp-server: '$s' is not an MCP server name (letters, digits, '-' and '_')" >&2
+      exit 1
+    fi
+    allowed_mcp_servers+=("$s")
+  done
+}
+
 # Services on other machines to reach from the guest, from each --forward-remote
 # (repeatable; a value may also be a comma-separated list), as [GUEST_PORT:]HOST:PORT.
 # Each becomes -R GUEST_PORT:HOST:PORT, so GUEST_PORT (PORT when left out) on the guest's
@@ -134,6 +153,11 @@ while [ $# -gt 0 ]; do
       expose_azurite=1
       shift
       ;;
+    --allow-mcp-server)
+      [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
+      add_allowed_mcp_servers "$2"
+      shift 2
+      ;;
     --forward-remote)
       [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
       add_forward_remotes "$2"
@@ -186,7 +210,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-octopus, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-octopus, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -399,6 +423,28 @@ elif [ -n "$guest_copy" ]; then
   # In text mode claude prints nothing but the final result, so the copy is that result.
   launch_cmd="set -o pipefail; ${launch_cmd#exec } | tee $guest_copy"
 fi
+
+# The session's MCP policy, set before claude starts. Only allowedMcpServers is replaced;
+# the rest of the managed settings is the provisioner's. The list travels base64-encoded
+# and jq, installed in the guest by the provisioner, reads it from stdin. The result is
+# written to a temporary name and moved into place, so claude never reads half a file.
+# Sessions share the file: a session started while another is running changes the policy
+# the first one sees if it reloads its settings.
+mcp_allowed_json=
+for s in ${allowed_mcp_servers[@]+"${allowed_mcp_servers[@]}"}; do
+  mcp_allowed_json="$mcp_allowed_json${mcp_allowed_json:+, }{\"serverName\": \"$s\"}"
+done
+if [ "${#allowed_mcp_servers[@]}" -gt 0 ]; then
+  echo "MCP servers allowed: ${allowed_mcp_servers[*]}"
+else
+  echo "MCP servers allowed: none (see --allow-mcp-server)"
+fi
+mcp_allowed_b64=$(printf '[%s]' "$mcp_allowed_json" | base64 | tr -d '\n')
+claude_policy=/etc/claude-code/managed-settings.json
+launch_cmd="echo $mcp_allowed_b64 | base64 -d | jq --slurpfile a /dev/stdin '.allowedMcpServers = \$a[0]' $claude_policy \
+  | sudo tee $claude_policy.new >/dev/null \
+  && sudo chmod 444 $claude_policy.new && sudo mv -f $claude_policy.new $claude_policy \
+  || { echo 'claude.sh: could not update $claude_policy' >&2; exit 1; }; $launch_cmd"
 
 # Transcripts the run writes are newer than this, give or take clock drift between the
 # host and the guest, which the few seconds of slack cover.

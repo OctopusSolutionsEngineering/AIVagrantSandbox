@@ -696,30 +696,6 @@ PROFILE
 {
   "permissions": {
     "deny": [
-      "mcp__intellij__execute_terminal_command",
-      "mcp__intellij__execute_run_configuration",
-      "mcp__intellij__execute_tool",
-      "mcp__intellij__build_project",
-      "mcp__intellij__run_inspection_kts",
-      "mcp__intellij__validate_inspection_kts",
-      "mcp__intellij__execute_sql_query",
-      "mcp__intellij__xdebug_start_debugger_session",
-      "mcp__intellij__xdebug_control_session",
-      "mcp__intellij__xdebug_evaluate_expression",
-      "mcp__intellij__xdebug_set_variable",
-      "mcp__intellij__xdebug_set_breakpoint",
-      "mcp__intellij__xdebug_remove_breakpoint",
-      "mcp__intellij__xdebug_run_to_line",
-
-      "mcp__intellij__apply_patch",
-      "mcp__intellij__create_new_file",
-      "mcp__intellij__reformat_file",
-      "mcp__intellij__rename_refactoring",
-
-      "mcp__intellij__create_database_connection",
-      "mcp__intellij__edit_database_connection",
-      "mcp__intellij__test_database_connection",
-
       "Bash(git add)",
       "Bash(git add:*)",
       "Bash(git commit)",
@@ -728,6 +704,8 @@ PROFILE
   },
   "allowManagedPermissionRulesOnly": true,
   "allowManagedHooksOnly": true,
+  "allowedMcpServers": [],
+  "allowManagedMcpServersOnly": true,
   "disableSideloadFlags": true,
   "env": {
     "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"
@@ -782,6 +760,11 @@ PROFILE
 JSON
     chown root:root /etc/claude-code/managed-settings.json
     chmod 444 /etc/claude-code/managed-settings.json
+    # allowedMcpServers above is empty, so no MCP server the agent's own configuration
+    # names can start, and allowManagedMcpServersOnly keeps user and project settings from
+    # adding to it. claude.sh and claude.ps1 set it at the start of every session to the
+    # servers given by --allow-mcp-server (and to an empty list again without it); this is
+    # the state for a claude started any other way.
 
     # Qwen Code's system settings, its counterpart to managed-settings.json: merged over
     # the user's and the workspace's settings, and root-owned, so the agent cannot edit

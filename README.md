@@ -131,6 +131,7 @@ Both accept the same network options as the QWEN scripts:
 | Argument | Type | Description |
 | --- | --- | --- |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
+| `--allow-mcp-server NAME` | string, repeatable | Let Claude start the MCP server `NAME` from its configuration (a value can also be a comma-separated list). No MCP server starts otherwise: the guest's root-owned `/etc/claude-code/managed-settings.json` sets `allowedMcpServers` to the servers given here, and to an empty list without them, and `allowManagedMcpServersOnly` stops user and project settings from adding to it |
 | `--model NAME` | string | Override the model for this session (`claude --model NAME`): an alias such as `opus` or `sonnet`, or a full model ID such as `claude-opus-5-5` |
 | `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`claude --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
 | `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`claude -p`), print the result and exit |
