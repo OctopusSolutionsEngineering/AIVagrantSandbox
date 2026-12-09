@@ -130,6 +130,13 @@ DOCKER_HUB_MIRROR_PORT = 5100
 DOCKER_HUB_MIRROR_URL  = "http://127.0.0.1:#{DOCKER_HUB_MIRROR_PORT}"
 DOCKER_HUB_MIRROR_DIR  = "/var/lib/agent-docker-mirror"
 
+# The hosts --expose-mcr lets the Docker proxy reach, as tinyproxy filter patterns:
+# Microsoft Container Registry (mcr.microsoft.com, e.g. mssql/server) and the regional
+# endpoints it redirects blob downloads to. --registry-mirror only applies to Docker Hub,
+# so MCR goes through the proxy rather than a mirror. That is still pull-only in practice:
+# MCR is Microsoft's read-only public registry and takes no pushes from anyone else.
+MCR_FILTER = ['^mcr[.]microsoft[.]com$', '[.]data[.]mcr[.]microsoft[.]com$'].freeze
+
 # Credentials read from the host environment and pushed into the guest as root-owned
 # files under /etc, one per variable. ANTHROPIC_API_KEY is handled on its own below
 # because it is mandatory — without it there is no agent at all — whereas these are only
@@ -1424,8 +1431,9 @@ UNIT
     # included). What changes per session is only its filter, which agent-session sets with
     # agent-docker-proxy-config:
     #   open       every host (outside a session, and with external access enabled)
-    #   dockerhub  nothing, with the Docker Hub mirror running (--expose-dockerhub)
-    #   closed     nothing (external access disabled)
+    #   closed     nothing (external access disabled), with these exceptions:
+    #     dockerhub  the Docker Hub mirror running (--expose-dockerhub)
+    #     mcr        MCR's hosts let through; see MCR_FILTER (--expose-mcr)
     # dockerd goes to it over the guest's loopback, which the firewall always lets through,
     # and the proxy's own account is exempt, so the filter is the whole of the control.
     # Anything else that does not use dockerd (kind's containerd inside a node container,
@@ -1496,14 +1504,40 @@ UNIT
 set -euo pipefail
 
 dir=/etc/agent-proxy
-case ${1:-} in
-  open)             echo '.' > "$dir/docker-filter.new" ;;
-  dockerhub|closed) : > "$dir/docker-filter.new" ;;
-  *)                echo "usage: agent-docker-proxy-config open|dockerhub|closed" >&2; exit 2 ;;
+usage() {
+  echo "usage: agent-docker-proxy-config open | closed [dockerhub] [mcr]" >&2
+  exit 2
+}
+
+[ "$#" -ge 1 ] || usage
+mode=$1
+shift
+dockerhub=0
+mcr=0
+case $mode in
+  open) [ "$#" -eq 0 ] || usage ;;
+  closed)
+    for exception in "$@"; do
+      case $exception in
+        dockerhub) dockerhub=1 ;;
+        mcr)       mcr=1 ;;
+        *)         usage ;;
+      esac
+    done
+    ;;
+  *) usage ;;
 esac
+
+if [ "$mode" = open ]; then
+  echo '.' > "$dir/docker-filter.new"
+elif [ "$mcr" = 1 ]; then
+  printf '%s\\n' #{MCR_FILTER.map { |f| "'#{f}'" }.join(" ")} > "$dir/docker-filter.new"
+else
+  : > "$dir/docker-filter.new"
+fi
 chmod 644 "$dir/docker-filter.new"
 mv "$dir/docker-filter.new" "$dir/docker-filter"
-echo "$1" > "$dir/docker-mode"
+echo "$mode${*:+ $*}" > "$dir/docker-mode"
 
 # Restarted rather than reloaded, so the new filter applies at once; a pull in flight
 # when a session starts or ends is cut off and has to be retried.
@@ -1520,12 +1554,12 @@ if systemctl is-enabled --quiet agent-docker-proxy.service 2>/dev/null; then
   fi
 fi
 
-# The Docker Hub mirror runs in dockerhub mode alone: it is dockerd's only way to Docker
-# Hub then, and the only way in which an image can come from there but not go back.
-# Stopped in the other modes, where dockerd falls back from it to Docker Hub directly,
+# The Docker Hub mirror runs with the dockerhub exception alone: it is dockerd's only way
+# to Docker Hub then, and the only way in which an image can come from there but not go
+# back. Stopped otherwise, where dockerd falls back from it to Docker Hub directly,
 # through the proxy (open) or not at all (closed).
 if [ -e /etc/systemd/system/agent-docker-mirror.service ]; then
-  if [ "$1" = dockerhub ]; then
+  if [ "$dockerhub" = 1 ]; then
     systemctl start agent-docker-mirror.service
     for _ in $(seq 1 50); do
       ss -Hltn "sport = :#{DOCKER_HUB_MIRROR_PORT}" | grep -q . && exit 0
@@ -1649,8 +1683,9 @@ DROPIN
     # too: images have to be present already, or loaded with `kind load docker-image`.
     # The exception is --expose-dockerhub, which lets dockerd (and only dockerd, through
     # the Docker Hub mirror) pull from Docker Hub; see DOCKER_HUB_MIRROR_PORT. The mirror
-    # refuses pushes, so it is not a way to send data out.
-    # The AGENT_NO_EXTERNAL_FWD chain on FORWARD applies the same policy, as a second
+    # refuses pushes, so it is not a way to send data out. --expose-mcr likewise lets
+    # dockerd pull from Microsoft Container Registry, through the Docker proxy; see
+    # MCR_FILTER. The AGENT_NO_EXTERNAL_FWD chain on FORWARD applies the same policy, as a second
     # layer for when it does come first.
     #
     # What keeps the session working: established/related traffic is accepted, which
@@ -1686,13 +1721,14 @@ nfttable=agent_egress
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
 
 disable_external_access=0
 expose_dockerhub=0
+expose_mcr=0
 domains=()
 
 while [ "$#" -gt 0 ]; do
@@ -1703,6 +1739,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --expose-dockerhub)
       expose_dockerhub=1
+      shift
+      ;;
+    --expose-mcr)
+      expose_mcr=1
       shift
       ;;
     --allow-domain)
@@ -1867,11 +1907,10 @@ if [ "$disable_external_access" = 1 ]; then
   install_firewall
   # Fatal like the firewall: a dockerd left open would be a way out the agent was not
   # given. The EXIT trap opens it again afterwards.
-  if [ "$expose_dockerhub" = 1 ]; then
-    /usr/local/sbin/agent-docker-proxy-config dockerhub
-  else
-    /usr/local/sbin/agent-docker-proxy-config closed
-  fi
+  docker_exceptions=()
+  [ "$expose_dockerhub" = 0 ] || docker_exceptions+=(dockerhub)
+  [ "$expose_mcr" = 0 ] || docker_exceptions+=(mcr)
+  /usr/local/sbin/agent-docker-proxy-config closed "${docker_exceptions[@]}"
 else
   # In case a session that was killed outright left dockerd shut in.
   /usr/local/sbin/agent-docker-proxy-config open || true

@@ -54,7 +54,12 @@ $captureSession = $false
 # while external access is disabled (the agent itself still cannot reach it). It pulls
 # through a mirror that refuses pushes, so it is not a way to send data out. See qwen.sh
 # and the Vagrantfile.
+# With --expose-mcr, the same goes for Microsoft Container Registry (mcr.microsoft.com,
+# e.g. mcr.microsoft.com/mssql/server:2022-latest). Its hosts are let through the
+# guest's Docker proxy; MCR is read-only to everyone but Microsoft. See MCR_FILTER in
+# the Vagrantfile.
 $exposeDockerHub = $false
+$exposeMcr = $false
 $exposeAzurite = $false
 
 # With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
@@ -161,6 +166,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--expose-mcr') {
+         $exposeMcr = $true
+         $i += 1
+         continue
+     }
      if ($arg -eq '--expose-octopus') {
          $allowDomains += @('octopus.com', 'octopus.app')
          $i += 1
@@ -234,7 +244,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -438,6 +448,15 @@ if ($exposeDockerHub) {
     else {
         Write-Host 'Docker Hub reachable by the guest''s dockerd, for image pulls only'
         $sessionArgs += ' --expose-dockerhub'
+    }
+}
+if ($exposeMcr) {
+    if ($enableExternalAccess) {
+        [Console]::Error.WriteLine("qwen.ps1: --expose-mcr has no effect with --enable-external-access, which already lets Docker pull from anywhere")
+    }
+    else {
+        Write-Host 'Microsoft Container Registry reachable by the guest''s dockerd, for image pulls only'
+        $sessionArgs += ' --expose-mcr'
     }
 }
 if ($allowDomains.Count -gt 0) {

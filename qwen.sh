@@ -56,7 +56,12 @@ capture_session=0
 # while external access is disabled (the agent itself still cannot reach it). It pulls
 # through a mirror that refuses pushes, so it is not a way to send data out. See
 # DOCKER_HUB_MIRROR_PORT in the Vagrantfile.
+# With --expose-mcr, the same goes for Microsoft Container Registry (mcr.microsoft.com,
+# e.g. mcr.microsoft.com/mssql/server:2022-latest). Its hosts are let through the
+# guest's Docker proxy; MCR is read-only to everyone but Microsoft. See MCR_FILTER in
+# the Vagrantfile.
 expose_dockerhub=0
+expose_mcr=0
 expose_azurite=0
 
 # With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
@@ -171,6 +176,10 @@ while [ $# -gt 0 ]; do
          expose_dockerhub=1
          shift
           ;;
+      --expose-mcr)
+         expose_mcr=1
+         shift
+          ;;
       --expose-octopus)
          allow_domains+=(octopus.com octopus.app)
          shift
@@ -224,7 +233,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -412,6 +421,14 @@ if [ "$expose_dockerhub" = 1 ]; then
   else
     echo "Docker Hub reachable by the guest's dockerd, for image pulls only"
     session_args="$session_args --expose-dockerhub"
+  fi
+fi
+if [ "$expose_mcr" = 1 ]; then
+  if [ "$enable_external_access" = 1 ]; then
+    echo "$(basename "$0"): --expose-mcr has no effect with --enable-external-access, which already lets Docker pull from anywhere" >&2
+  else
+    echo "Microsoft Container Registry reachable by the guest's dockerd, for image pulls only"
+    session_args="$session_args --expose-mcr"
   fi
 fi
 if [ "${#allow_domains[@]}" -gt 0 ]; then

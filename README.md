@@ -141,6 +141,7 @@ Both accept the same network options as the QWEN scripts:
 | `--capture-session` | flag | When Claude exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked |
 | `--expose-dockerhub` | flag | Let the guest's rootless Docker pull (but not push) images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
+| `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
@@ -193,6 +194,7 @@ reprovision:
 | `--allow-mcp-server NAME` | string, repeatable | Let QWEN start the MCP server `NAME` from its settings (a value can also be a comma-separated list, and a name can be a glob such as `*puppeteer*`). No MCP server starts otherwise: the guest's root-owned `/etc/qwen-code/settings.json` sets `mcp.allowed` to the servers given here. Without them, it sets an empty list and also denies every server with `mcp.excluded: ["*"]`, which the user's and project's settings can't override |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked (see below) |
 | `--expose-dockerhub` | flag | Let the guest's rootless Docker pull (but not push) images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
+| `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
@@ -276,7 +278,8 @@ container's connection to the outside opened before the session started is cut o
 because only reply-direction packets are accepted as established.
 
 **Images can't be pulled while external access is off**, except from Docker Hub with
-`--expose-dockerhub` (see [Docker Hub pulls](#docker-hub-pulls)). Without it, neither dockerd
+`--expose-dockerhub` (see [Docker Hub pulls](#docker-hub-pulls)) and from Microsoft Container
+Registry with `--expose-mcr` (see [MCR pulls](#microsoft-container-registry-pulls)). Without them, neither dockerd
 (`docker pull`) nor the containerd inside a kind node can reach a registry, so an image a
 deployment needs has to be present already: pull it from a session started with
 `--enable-external-access`, and load it into kind with `kind load docker-image IMAGE`. A pod
@@ -305,7 +308,8 @@ The agent's rootless `dockerd` always sends its registry traffic through a secon
 `agent-docker-proxy` on `127.0.0.1:8889`, set in
 `/etc/systemd/user/docker.service.d/agent-proxy.conf`. Outside a session, and with
 `--enable-external-access`, that proxy lets everything through. With external access
-disabled it refuses everything, `--expose-dockerhub` included.
+disabled it refuses everything, `--expose-dockerhub` included, except the MCR hosts with
+`--expose-mcr`.
 
 With `--expose-dockerhub`, images come from a pull-through mirror of Docker Hub instead:
 `agent-docker-mirror` on `127.0.0.1:5100` (the `docker-registry` package, in proxy mode),
@@ -328,6 +332,36 @@ Things to be aware of:
 - A `registry-mirrors` entry in the agent's own `~/.config/docker/daemon.json` clashes with
   the `--registry-mirror` flag and stops `dockerd` from starting.
 - If a pull fails, `journalctl -u agent-docker-mirror` shows what the mirror saw.
+
+### Microsoft Container Registry pulls
+
+`--expose-mcr` does the same for Microsoft Container Registry, so images such as
+`mcr.microsoft.com/mssql/server:2022-latest` can be pulled under their usual names:
+
+```bash
+./claude.sh --expose-mcr
+# then, inside the session:
+docker run -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='<password>' -p 1433:1433 -d mcr.microsoft.com/mssql/server:2022-latest
+```
+
+`--registry-mirror` only applies to Docker Hub, so there is no mirror here. Instead the
+Docker proxy (`agent-docker-proxy`) lets `dockerd` through to `mcr.microsoft.com` and the
+regional blob endpoints it redirects downloads to (`*.data.mcr.microsoft.com`), and to nothing
+else. The guarantee that this is pull-only comes from MCR rather than the sandbox: MCR is
+Microsoft's read-only public registry, and nobody else can push to it. The hosts are listed in
+`MCR_FILTER` in the `Vagrantfile`.
+
+Things to be aware of:
+
+- All of MCR is reachable, not just `mssql/server`. The Docker proxy filters by host, so it
+  can't limit pulls to particular repositories.
+- As with Docker Hub, this covers `dockerd` only, not kind's containerd; use
+  `kind load docker-image` for kind.
+- The agent can send requests through the Docker proxy on `127.0.0.1:8889` too, but only to
+  the MCR hosts.
+- It can be combined with `--expose-dockerhub`.
+- If a pull fails, `journalctl -u agent-docker-proxy` shows the connections the proxy allowed
+  and refused.
 
 # Configuring IDE MCP server
 
