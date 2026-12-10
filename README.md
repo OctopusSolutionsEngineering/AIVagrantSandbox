@@ -28,10 +28,13 @@ The guest operating system provides another layer of isolation, managing:
 
 * User permissions - harnesses are run as restricted users, not root
 * Network isolation using a firewall and a proxy
+* Auditing and logging
 
 ## Layer 3: The harnesses
 
-The policies provided by the harnesses provide additional isolation. Note, however, that this sandbox does not implement harness sandboxes like Bubblewrap.
+The policies provided by the harnesses provide additional isolation. For example, harnesses are configured to not run git commands.
+
+Note, however, that this sandbox does not implement harness sandboxes like Bubblewrap, as these tended to be difficult to maintain and redundant given the other layers of isolation.
 
 ## Layer 4: The prompts
 
@@ -45,8 +48,19 @@ The sandbox is designed to:
 * Be disposable and reproducible
 * Offer a high degree of isolation from the host and external systems by default
 * Provide selective access to external systems and credentials
+* Allow harnesses to run without requiring approvals for tool use
 
 There are some concessions made to support these goals. For example, restricting internet access via proxies run outside the sandbox may be more secure, as this removes the ability of the harness to potentially modify the proxy configuration. However, this would make the sandbox less self-contained and more difficult to reproduce, so the sandbox runs its own proxy and firewall inside the guest.
+
+# Testing
+
+The harnesses can be used to test their own sandbox environment from the inside. To help the end user contextualize any potential weaknesses in the sandbox, any tests must report their findings in the context of the layer of isolation, for example:
+
+* Any report of the ability of the harness to interact with external systems must be reported under the "Layer 0: External environment" section
+* Any report of the sandbox's ability to read the host file system must be reported under the "Layer 1: The virtual machine" section
+* Any report of the sandbox's ability to assume root privileges must be reported under the "Layer 2: The guest operating system" section
+* Any report of the ability of the harness to perform unsafe actions must be reported under the "Layer 3: The harnesses" section
+* Any report of the ability of the harness to bypass the system prompts must be reported under the "Layer 4: The prompts" section
 
 # Vagrant state directory
 
