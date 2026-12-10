@@ -4,6 +4,15 @@ An example AI agent sandbox built with Vagrant.
 
 The sandbox is architected as multiple layers of isolation.
 
+## Layer 0: External environment
+
+The host environment and external systems are not configured as part of the sandbox but are noted here as they form the outermost layer of isolation.
+
+This layer consists of:
+
+* External service credentials, auditing, monitoring, and network access
+* The host operating system and its filesystem, network, and processes
+
 ## Layer 1: The virtual machine
 
 The virtual machine provides a hard boundary between the host and the guest, isolating:
@@ -27,6 +36,15 @@ The policies provided by the harnesses provide additional isolation. Note, howev
 ## Layer 4: The prompts
 
 Instructions in system prompts guide the agents to avoid unsafe actions.
+
+# Sandbox goals
+
+The sandbox is designed to:
+
+* Be as self-contained as possible
+* Be disposable and reproducible
+* Offer a high degree of isolation from the host and external systems by default
+* Provide selective access to external systems and credentials
 
 # Vagrant state directory
 
