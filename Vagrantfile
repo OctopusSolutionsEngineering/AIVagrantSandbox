@@ -802,6 +802,11 @@ JSON
     chown root:root /etc/qwen-code/settings.json
     chmod 444 /etc/qwen-code/settings.json
 
+    # The harden-agent-settings provisioner marks these files immutable, which denies
+    # the rewrites, chown and chmod below even to root, so a rerun clears it first.
+    chattr -i #{AGENT_HOME}/.claude/settings.json #{AGENT_HOME}/.claude/CLAUDE.md \\
+      #{AGENT_HOME}/.agents/AGENTS.md #{AGENT_HOME}/.qwen/settings.json 2>/dev/null || true
+
     mkdir -p #{AGENT_HOME}/.claude
     cat > #{AGENT_HOME}/.claude/settings.json <<'JSON'
 {
@@ -1124,7 +1129,9 @@ PROFILE
     # settings.json above, so the agent cannot switch them off; these commands only
     # clone the marketplace and fetch the plugin into ~/.claude/plugins ahead of time.
     # The CLI rewrites settings.json by replacing the file, which would leave it owned
-    # by the agent, so ownership and mode are put back afterwards.
+    # by the agent, so ownership and mode are put back afterwards. The immutable flag
+    # would make that replacement fail, so it is cleared here too.
+    chattr -i #{AGENT_HOME}/.claude/settings.json 2>/dev/null || true
     ( cd #{AGENT_HOME} &&
       sudo -u #{AGENT_USER} -H bash -lc 'claude plugin marketplace add dotnet/skills' &&
       sudo -u #{AGENT_USER} -H bash -lc 'claude plugin install dotnet-test@dotnet-agent-skills' )
@@ -1978,6 +1985,10 @@ SCRIPT
     # still replace the file outright. Set on every run, so a file left agent-owned by an
     # earlier provision is brought into line too. Qwen cannot save changes made from inside
     # a session (such as /model) to a read-only file; qwen.sh's --model and the like do it.
+    #
+    # harden-agent-settings marks the file immutable, which would make the install, chown,
+    # chmod and jq rewrite below fail even as root, so the flag is cleared first.
+    chattr -i "#{AGENT_HOME}/.qwen/settings.json" 2>/dev/null || true
     if [ -s /home/vagrant/qwen-settings.json.upload ]; then
       install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 700 "#{AGENT_HOME}/.qwen"
       install -o root -g root -m 444 \
@@ -2110,5 +2121,61 @@ PROFILE
     else
       echo "WARNING: chromium did not start headless; run it by hand in the guest to see why" >&2
     fi
+  SHELL
+
+  # The agent's own settings and briefing files are root:root 0444, but they sit in
+  # directories the agent owns (~/.claude, ~/.agents, ~/.qwen), and unlink and rename are
+  # governed by write permission on the parent directory, not on the file. So the mode
+  # bits only stop in-place edits: the agent can still delete each file or mv its own copy
+  # over it. The directories cannot be handed to root, since both CLIs keep writing
+  # sessions, projects and the like there. The ext2/3/4 immutable flag is the one control
+  # that holds inside an agent-owned directory: the kernel refuses unlink, rename, link,
+  # writes and metadata changes on the inode to everyone, root included, until someone
+  # with CAP_LINUX_IMMUTABLE clears it. Steps above that rewrite these files clear the
+  # flag first; this runs last, on every boot, so it is put back after all of them and
+  # boxes provisioned before it existed get it on their next `vagrant up`.
+  config.vm.provision "harden-agent-settings",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    files=(
+      "#{AGENT_HOME}/.qwen/settings.json"
+      "#{AGENT_HOME}/.claude/settings.json"
+      "#{AGENT_HOME}/.claude/CLAUDE.md"
+      "#{AGENT_HOME}/.agents/AGENTS.md"
+    )
+
+    if ! command -v chattr >/dev/null || ! command -v lsattr >/dev/null; then
+      echo "WARNING: harden-agent-settings: chattr/lsattr are not installed; agent settings files are NOT immutable and the agent can replace them" >&2
+      exit 0
+    fi
+
+    for f in "${files[@]}"; do
+      # Regular files only: never a directory, and never through a symlink.
+      if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+        echo "harden-agent-settings: $f is not a regular file; refusing to touch it" >&2
+        exit 1
+      fi
+      [ -f "$f" ] || { echo "harden-agent-settings: $f not present; skipping"; continue; }
+
+      # Checked per file rather than for / alone, in case /home is a separate mount.
+      fstype=$(findmnt --noheadings -o FSTYPE --target "$f")
+      case "$fstype" in
+        ext2|ext3|ext4) ;;
+        *)
+          echo "WARNING: harden-agent-settings: $f is on $fstype, which this provisioner does not set the immutable flag on; the agent can replace it" >&2
+          continue
+          ;;
+      esac
+
+      chattr +i "$f" || { echo "harden-agent-settings: chattr +i failed on $f ($fstype); the agent could replace it" >&2; exit 1; }
+      flags=$(lsattr "$f" | awk '{print $1}')
+      [[ "$flags" == *i* ]] || { echo "harden-agent-settings: $f is still not immutable after chattr +i (flags: $flags)" >&2; exit 1; }
+      lsattr "$f"
+    done
   SHELL
 end
