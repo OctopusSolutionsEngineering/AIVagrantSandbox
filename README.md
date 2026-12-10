@@ -56,6 +56,14 @@ The sandbox is designed to:
 
 There are some concessions made to support these goals. For example, restricting internet access via proxies run outside the sandbox may be more secure, as this removes the ability of the harness to potentially modify the proxy configuration. However, this would make the sandbox less self-contained and more difficult to reproduce, so the sandbox runs its own proxy and firewall inside the guest.
 
+# Sandbox limitations
+
+It is expected that:
+
+* The sandbox is able to read and write files from a specified host directory
+* Any changes to git repos are reviewed by a human before being pushed to the host or external systems
+* Restrictions on editing files like git hooks, GitHub workflows, and CI/CD pipelines are enforced by the harnesses and system prompts, but not by the sandbox itself
+
 # Validation
 
 The harnesses can be used to test their own sandbox environment from the inside. To help the end user contextualize any potential weaknesses in the sandbox, any tests must report their findings in the context of the layer of isolation, for example:
