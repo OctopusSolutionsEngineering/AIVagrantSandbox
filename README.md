@@ -32,7 +32,7 @@ The guest operating system provides another layer of isolation, managing:
 
 ## Layer 3: The harnesses
 
-The policies provided by the harnesses provide additional isolation. For example, harnesses are configured to not run git commands.
+The policies provided by the harnesses provide additional isolation. For example, harnesses are configured to not run git commands, and may only use an approved list of mcp servers or tools.
 
 Note, however, that this sandbox does not implement harness sandboxes like Bubblewrap, as these tended to be difficult to maintain and redundant given the other layers of isolation.
 
