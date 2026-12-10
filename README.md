@@ -46,6 +46,8 @@ The sandbox is designed to:
 * Offer a high degree of isolation from the host and external systems by default
 * Provide selective access to external systems and credentials
 
+There are some concessions made to support these goals. For example, restricting internet access via proxies run outside the sandbox may be more secure, as this removes the ability of the harness to potentially modify the proxy configuration. However, this would make the sandbox less self-contained and more difficult to reproduce, so the sandbox runs its own proxy and firewall inside the guest.
+
 # Vagrant state directory
 
 `VAGRANT_DOTFILE_PATH` must be defined before running `vagrant up`, so Vagrant keeps the
