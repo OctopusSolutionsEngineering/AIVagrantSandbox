@@ -58,8 +58,13 @@ $captureSession = $false
 # e.g. mcr.microsoft.com/mssql/server:2022-latest). Its hosts are let through the
 # guest's Docker proxy; MCR is read-only to everyone but Microsoft. See MCR_FILTER in
 # the Vagrantfile.
+# With --expose-ghcr, the same goes for GitHub Container Registry (ghcr.io), through the
+# Docker proxy like MCR. Unlike MCR it is NOT pull-only: GHCR accepts pushes from any
+# token with write:packages, so a warning is printed at startup. See GHCR_FILTER in the
+# Vagrantfile.
 $exposeDockerHub = $false
 $exposeMcr = $false
+$exposeGhcr = $false
 $exposeAzurite = $false
 
 # With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
@@ -171,6 +176,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--expose-ghcr') {
+         $exposeGhcr = $true
+         $i += 1
+         continue
+     }
      if ($arg -eq '--expose-octopus') {
          $allowDomains += @('octopus.com', 'octopus.app')
          $i += 1
@@ -244,7 +254,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -462,6 +472,16 @@ if ($exposeMcr) {
     else {
         Write-Host 'Microsoft Container Registry reachable by the guest''s dockerd, for image pulls only'
         $sessionArgs += ' --expose-mcr'
+    }
+}
+if ($exposeGhcr) {
+    if ($enableExternalAccess) {
+        [Console]::Error.WriteLine("qwen.ps1: --expose-ghcr has no effect with --enable-external-access, which already lets Docker pull from anywhere")
+    }
+    else {
+        Write-Host 'GitHub Container Registry reachable by the guest''s dockerd'
+        [Console]::Error.WriteLine("qwen.ps1: WARNING: --expose-ghcr is not pull-only. GHCR accepts pushes, and the guest cannot tell them apart from pulls, so the agent can push packages (and with them, data) using any token with write:packages, including one supplied in a prompt. GH_TOKEN itself is checked to be read:packages only.")
+        $sessionArgs += ' --expose-ghcr'
     }
 }
 if ($allowDomains.Count -gt 0) {

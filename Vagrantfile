@@ -138,6 +138,16 @@ DOCKER_HUB_MIRROR_DIR  = "/var/lib/agent-docker-mirror"
 # MCR is Microsoft's read-only public registry and takes no pushes from anyone else.
 MCR_FILTER = ['^mcr[.]microsoft[.]com$', '[.]data[.]mcr[.]microsoft[.]com$'].freeze
 
+# The hosts --expose-ghcr lets the Docker proxy reach: GitHub Container Registry (ghcr.io)
+# and the host it redirects blob downloads to. Like MCR, it goes through the proxy rather
+# than a mirror, because --registry-mirror only applies to Docker Hub. Unlike MCR, this is
+# NOT pull-only: GHCR takes pushes from any token with write:packages, and the proxy only
+# sees which host a connection is for, not whether it pulls or pushes. GH_TOKEN is checked
+# to be read:packages only (see verify_gh_token_scopes), but the agent can log in with any
+# other token it comes across, an attacker's own included, and push to that account.
+# The launchers warn about this whenever --expose-ghcr is given.
+GHCR_FILTER = ['^ghcr[.]io$', '^pkg-containers[.]githubusercontent[.]com$'].freeze
+
 # Credentials read from the host environment and pushed into the guest as root-owned
 # files under /etc, one per variable. ANTHROPIC_API_KEY is handled on its own below
 # because it is mandatory — without it there is no agent at all — whereas these are only
@@ -1498,6 +1508,7 @@ UNIT
     #   closed     nothing (external access disabled), with these exceptions:
     #     dockerhub  the Docker Hub mirror running (--expose-dockerhub)
     #     mcr        MCR's hosts let through; see MCR_FILTER (--expose-mcr)
+    #     ghcr       GHCR's hosts let through; see GHCR_FILTER (--expose-ghcr). Pushes too.
     # dockerd goes to it over the guest's loopback, which the firewall always lets through,
     # and the proxy's own account is exempt, so the filter is the whole of the control.
     # Anything else that does not use dockerd (kind's containerd inside a node container,
@@ -1569,7 +1580,7 @@ set -euo pipefail
 
 dir=/etc/agent-proxy
 usage() {
-  echo "usage: agent-docker-proxy-config open | closed [dockerhub] [mcr]" >&2
+  echo "usage: agent-docker-proxy-config open | closed [dockerhub] [mcr] [ghcr]" >&2
   exit 2
 }
 
@@ -1578,6 +1589,7 @@ mode=$1
 shift
 dockerhub=0
 mcr=0
+ghcr=0
 case $mode in
   open) [ "$#" -eq 0 ] || usage ;;
   closed)
@@ -1585,6 +1597,7 @@ case $mode in
       case $exception in
         dockerhub) dockerhub=1 ;;
         mcr)       mcr=1 ;;
+        ghcr)      ghcr=1 ;;
         *)         usage ;;
       esac
     done
@@ -1594,10 +1607,10 @@ esac
 
 if [ "$mode" = open ]; then
   echo '.' > "$dir/docker-filter.new"
-elif [ "$mcr" = 1 ]; then
-  printf '%s\\n' #{MCR_FILTER.map { |f| "'#{f}'" }.join(" ")} > "$dir/docker-filter.new"
 else
   : > "$dir/docker-filter.new"
+  [ "$mcr" = 0 ] || printf '%s\\n' #{MCR_FILTER.map { |f| "'#{f}'" }.join(" ")} >> "$dir/docker-filter.new"
+  [ "$ghcr" = 0 ] || printf '%s\\n' #{GHCR_FILTER.map { |f| "'#{f}'" }.join(" ")} >> "$dir/docker-filter.new"
 fi
 chmod 644 "$dir/docker-filter.new"
 mv "$dir/docker-filter.new" "$dir/docker-filter"
@@ -1749,7 +1762,9 @@ DROPIN
     # the Docker Hub mirror) pull from Docker Hub; see DOCKER_HUB_MIRROR_PORT. The mirror
     # refuses pushes, so it is not a way to send data out. --expose-mcr likewise lets
     # dockerd pull from Microsoft Container Registry, through the Docker proxy; see
-    # MCR_FILTER. The AGENT_NO_EXTERNAL_FWD chain on FORWARD applies the same policy, as a second
+    # MCR_FILTER. --expose-ghcr does the same for GitHub Container Registry (GHCR_FILTER),
+    # but GHCR accepts pushes, so that one is a way out for anyone with a write token. The
+    # AGENT_NO_EXTERNAL_FWD chain on FORWARD applies the same policy, as a second
     # layer for when it does come first.
     #
     # What keeps the session working: established/related traffic is accepted, which
@@ -1785,7 +1800,7 @@ nfttable=agent_egress
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
@@ -1793,6 +1808,7 @@ usage() {
 disable_external_access=0
 expose_dockerhub=0
 expose_mcr=0
+expose_ghcr=0
 domains=()
 
 while [ "$#" -gt 0 ]; do
@@ -1807,6 +1823,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --expose-mcr)
       expose_mcr=1
+      shift
+      ;;
+    --expose-ghcr)
+      expose_ghcr=1
       shift
       ;;
     --allow-domain)
@@ -1974,6 +1994,7 @@ if [ "$disable_external_access" = 1 ]; then
   docker_exceptions=()
   [ "$expose_dockerhub" = 0 ] || docker_exceptions+=(dockerhub)
   [ "$expose_mcr" = 0 ] || docker_exceptions+=(mcr)
+  [ "$expose_ghcr" = 0 ] || docker_exceptions+=(ghcr)
   /usr/local/sbin/agent-docker-proxy-config closed "${docker_exceptions[@]}"
 else
   # In case a session that was killed outright left dockerd shut in.

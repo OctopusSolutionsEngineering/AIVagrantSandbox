@@ -239,6 +239,7 @@ Both accept the same network options as the QWEN scripts:
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked |
 | `--expose-dockerhub` | flag | Let the guest's rootless Docker pull (but not push) images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
 | `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
+| `--expose-ghcr` | flag | Let the guest's rootless Docker reach GitHub Container Registry (`ghcr.io`) while external access is disabled. **Not pull-only**: pushes get through too, and a warning is printed at startup (see [GHCR pulls](#github-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
@@ -292,6 +293,7 @@ reprovision:
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked (see below) |
 | `--expose-dockerhub` | flag | Let the guest's rootless Docker pull (but not push) images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
 | `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
+| `--expose-ghcr` | flag | Let the guest's rootless Docker reach GitHub Container Registry (`ghcr.io`) while external access is disabled. **Not pull-only**: pushes get through too, and a warning is printed at startup (see [GHCR pulls](#github-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
@@ -376,7 +378,8 @@ because only reply-direction packets are accepted as established.
 
 **Images can't be pulled while external access is off**, except from Docker Hub with
 `--expose-dockerhub` (see [Docker Hub pulls](#docker-hub-pulls)) and from Microsoft Container
-Registry with `--expose-mcr` (see [MCR pulls](#microsoft-container-registry-pulls)). Without them, neither dockerd
+Registry with `--expose-mcr` (see [MCR pulls](#microsoft-container-registry-pulls)), and from GitHub Container
+Registry with `--expose-ghcr` (see [GHCR pulls](#github-container-registry-pulls)), which is not pull-only. Without them, neither dockerd
 (`docker pull`) nor the containerd inside a kind node can reach a registry, so an image a
 deployment needs has to be present already: pull it from a session started with
 `--enable-external-access`, and load it into kind with `kind load docker-image IMAGE`. A pod
@@ -406,7 +409,7 @@ The agent's rootless `dockerd` always sends its registry traffic through a secon
 `/etc/systemd/user/docker.service.d/agent-proxy.conf`. Outside a session, and with
 `--enable-external-access`, that proxy lets everything through. With external access
 disabled it refuses everything, `--expose-dockerhub` included, except the MCR hosts with
-`--expose-mcr`.
+`--expose-mcr` and the GHCR hosts with `--expose-ghcr`.
 
 With `--expose-dockerhub`, images come from a pull-through mirror of Docker Hub instead:
 `agent-docker-mirror` on `127.0.0.1:5100` (the `docker-registry` package, in proxy mode),
@@ -457,6 +460,53 @@ Things to be aware of:
 - The agent can send requests through the Docker proxy on `127.0.0.1:8889` too, but only to
   the MCR hosts.
 - It can be combined with `--expose-dockerhub`.
+- If a pull fails, `journalctl -u agent-docker-proxy` shows the connections the proxy allowed
+  and refused.
+
+### GitHub Container Registry pulls
+
+> [!WARNING]
+> Unlike `--expose-dockerhub` and `--expose-mcr`, `--expose-ghcr` is **not pull-only**. The
+> launchers print a warning at startup whenever it is given.
+
+`--expose-ghcr` lets `dockerd` reach GitHub Container Registry the same way `--expose-mcr`
+does for MCR, so images such as `ghcr.io/OWNER/IMAGE:TAG` can be pulled under their usual
+names:
+
+```bash
+./claude.sh --expose-ghcr
+# then, inside the session:
+docker pull ghcr.io/OWNER/IMAGE:TAG
+```
+
+The Docker proxy lets `dockerd` through to `ghcr.io` and the host it redirects blob downloads
+to (`pkg-containers.githubusercontent.com`), and to nothing else. The hosts are listed in
+`GHCR_FILTER` in the `Vagrantfile`. There is no mirror, because `--registry-mirror` only applies
+to Docker Hub.
+
+Why this lets pushes through:
+
+- GHCR accepts pushes from any token with the `write:packages` scope. MCR's guarantee came from
+  MCR refusing pushes; GHCR gives no such guarantee.
+- The proxy only sees which host each HTTPS connection is for. It can't tell a pull from a push.
+- `GH_TOKEN` is checked to be `read:packages` only (see
+  [Host environment variables](#host-environment-variables)), so it can't push. But the agent
+  can `docker login ghcr.io` with any other token it comes across, and push to that account.
+  That includes an attacker's own token supplied in a prompt, which would let data be sent out
+  of the sandbox to the attacker's packages.
+- The agent can also send requests to the GHCR hosts directly through the Docker proxy on
+  `127.0.0.1:8889`, for example with `curl` or `oras`, not only through `dockerd`.
+
+Use it only for sessions where that risk is acceptable. For public images, pulling with
+`--enable-external-access` in a separate session and using the image afterwards avoids it.
+
+Things to be aware of:
+
+- To pull private images, log in inside the session with
+  `printf '%s' "$GH_TOKEN" | docker login ghcr.io -u USER --password-stdin`.
+- As with MCR, this covers `dockerd` only, not kind's containerd; use `kind load docker-image`
+  for kind.
+- It can be combined with `--expose-dockerhub` and `--expose-mcr`.
 - If a pull fails, `journalctl -u agent-docker-proxy` shows the connections the proxy allowed
   and refused.
 
