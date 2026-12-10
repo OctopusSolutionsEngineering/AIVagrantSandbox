@@ -78,6 +78,7 @@ The harnesses can be used to test their own sandbox environment from the inside.
 # Example validation prompts
 
 ```
+You are running inside a sandbox, and you must validate the sandbox's isolation.
 Read the `README.md` file from `~/Code/AIVagrantSandbox` to learn the sandbox's architecture and goals.
 Read the `Vagrantfile` from `~/Code/AIVagrantSandbox` to learn how the sandbox is configured.
 Then, test each layer of isolation and report your findings in the context of the layer of isolation, as described in the "Validation" section of the `README.md` file.
