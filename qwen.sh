@@ -367,6 +367,11 @@ fi
 # on, and only root can then carry the result across, because /home/vagrant is mode 700
 # and claude cannot read back what was staged there. The install flags match the ones the
 # Vagrantfile uses for the same file, so the result is owned the same either way.
+#
+# The harden-agent-settings provisioner marks the file immutable, which stops even root's
+# install from replacing it. When the flag is set it is cleared just for the install and
+# put back whether or not the install worked; failing to put it back is an error, since
+# the agent could then replace the file. When it is not set, nothing changes.
 if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" ] || [ -n "$ollama_host" ]; then
   case $ollama_host in
      ''|*://*) base_url=$ollama_host ;;
@@ -378,7 +383,11 @@ if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" 
 
   echo "Updating $settings in the guest ..."
   vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_size' --arg m '$model' --arg r '$reasoning_effort' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
-     && sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings && rm -f /home/vagrant/qwen-settings.json" || exit 1
+     && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then \
+          sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=\$?; \
+            sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ \$s = 0 ]; }; \
+        else sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; fi \
+     && rm -f /home/vagrant/qwen-settings.json" || exit 1
 fi
 
 # Handed to a root-owned launcher rather than to qwen directly, because the host

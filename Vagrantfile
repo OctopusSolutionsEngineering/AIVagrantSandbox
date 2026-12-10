@@ -2123,6 +2123,58 @@ PROFILE
     fi
   SHELL
 
+  # By default every account can read every process's /proc/PID/cmdline, so the agent can
+  # see the root-owned `agent-session --allow-domain ...` that launched it, and with it
+  # the session's flags, and the command lines of anything root or vagrant runs (the
+  # launchers' `vagrant ssh -c` edits among them). hidepid=2 hides other accounts'
+  # processes from /proc entirely: the agent sees only its own. Root still sees all of
+  # them, and so does the group named in gid=, which is how the few non-root daemons that
+  # need to look at other accounts' processes keep working: polkitd checks the process
+  # asking for authorization, and logind, which is root but runs without CAP_SYS_PTRACE,
+  # looks up session processes. The fstab entry keeps the option across reboots; the
+  # remount applies it now, and is repeated on every boot so a box that came up some
+  # other way still gets it.
+  config.vm.provision "proc-hidepid",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    getent group proc >/dev/null || groupadd --system proc
+    proc_gid=$(getent group proc | cut -d: -f3)
+    ! id -u polkitd >/dev/null 2>&1 || usermod -aG proc polkitd
+
+    # Takes effect the next time logind starts; restarting it here could disturb the
+    # ssh session this provisioner itself is running in.
+    mkdir -p /etc/systemd/system/systemd-logind.service.d
+    cat > /etc/systemd/system/systemd-logind.service.d/hidepid.conf <<'UNIT'
+[Service]
+SupplementaryGroups=proc
+UNIT
+    systemctl daemon-reload
+
+    # The kernel takes gid= as a number only.
+    opts="nosuid,nodev,noexec,hidepid=2,gid=$proc_gid"
+    entry="proc /proc proc $opts 0 0"
+    if ! grep -qxF "$entry" /etc/fstab; then
+      tmp=$(mktemp /etc/fstab.XXXXXX)
+      awk '$2 != "/proc"' /etc/fstab > "$tmp"
+      echo "$entry" >> "$tmp"
+      chmod 644 "$tmp"
+      mv "$tmp" /etc/fstab
+    fi
+
+    mount -o remount,"$opts" /proc
+    current=$(findmnt --noheadings -o OPTIONS /proc)
+    case ",$current," in
+      *,hidepid=2,*|*,hidepid=invisible,*) ;;
+      *) echo "proc-hidepid: /proc is still mounted without hidepid ($current); the agent can read other accounts' command lines" >&2; exit 1 ;;
+    esac
+    echo "proc-hidepid: /proc mounted $current"
+  SHELL
+
   # The agent's own settings and briefing files are root:root 0444, but they sit in
   # directories the agent owns (~/.claude, ~/.agents, ~/.qwen), and unlink and rename are
   # governed by write permission on the parent directory, not on the file. So the mode

@@ -399,6 +399,11 @@ elseif ($captureOutput) {
 # on, and only root can then carry the result across, because /home/vagrant is mode 700
 # and claude cannot read back what was staged there. The install flags match the ones the
 # Vagrantfile uses for the same file, so the result is owned the same either way.
+#
+# The harden-agent-settings provisioner marks the file immutable, which stops even root's
+# install from replacing it. When the flag is set it is cleared just for the install and
+# put back whether or not the install worked; failing to put it back is an error, since
+# the agent could then replace the file. When it is not set, nothing changes. See qwen.sh.
 if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or $ollamaHost -ne '') {
      $baseUrl =
         if ($ollamaHost -eq '' -or $ollamaHost -match '://') { $ollamaHost }
@@ -409,7 +414,7 @@ if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or 
       $filter = '(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end)'
 
     Write-Host "Updating $settings in the guest ..."
-    vagrant ssh -c "sudo -u claude jq --argjson c '"$contextWindowSize"' --arg m '$model' --arg r '$reasoningEffort' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings && rm -f /home/vagrant/qwen-settings.json"
+    vagrant ssh -c "sudo -u claude jq --argjson c '"$contextWindowSize"' --arg m '$model' --arg r '$reasoningEffort' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=`$?; sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ `$s = 0 ]; }; else sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; fi && rm -f /home/vagrant/qwen-settings.json"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
