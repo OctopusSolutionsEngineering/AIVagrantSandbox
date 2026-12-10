@@ -1,6 +1,32 @@
 An example AI agent sandbox built with Vagrant.
 
-[Sandboxing local AI Agents](https://octopus.com/blog/local-ai-agent-sandboxes)
+# Architecture
+
+The sandbox is architected as multiple layers of isolation.
+
+## Layer 1: The virtual machine
+
+The virtual machine provides a hard boundary between the host and the guest, isolating:
+
+* The filesystem
+* The network
+* CPU and memory usage
+* Environment variables and credentials
+
+## Layer 2: The guest operating system
+
+The guest operating system provides another layer of isolation, managing:
+
+* User permissions - harnesses are run as restricted users, not root
+* Network isolation using a firewall and a proxy
+
+## Layer 3: The harnesses
+
+The policies provided by the harnesses provide additional isolation. Note, however, that this sandbox does not implement harness sandboxes like Bubblewrap.
+
+## Layer 4: The prompts
+
+Instructions in system prompts guide the agents to avoid unsafe actions.
 
 # Vagrant state directory
 
