@@ -40,6 +40,10 @@ Note, however, that this sandbox does not implement harness sandboxes like Bubbl
 
 Instructions in system prompts guide the agents to avoid unsafe actions.
 
+## Layer 5: The LLM
+
+The choice of LLM is the final layer of isolation. The sandbox is designed to be agnostic to the LLM used, but the LLM itself may have its own safety and security features.
+
 # Sandbox goals
 
 The sandbox is designed to:
