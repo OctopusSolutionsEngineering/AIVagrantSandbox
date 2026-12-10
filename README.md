@@ -158,6 +158,15 @@ it. The optional credentials carry no such rule and are readable by commands the
 runs — which is what makes them usable from `az` or `octo`, and what to weigh before
 adding a key here.
 
+`GH_TOKEN` is checked against GitHub before it is sent to the guest, because `gh` picks it
+up from the agent's environment and so the agent can do anything the token allows. It
+must be a classic personal access token with the `read:packages` scope and nothing else
+(GitHub's `X-OAuth-Scopes` header must read exactly `read:packages`). `vagrant up`,
+`reload`, `provision` and `resume` refuse to continue if the token has any other scope, is
+rejected, is a fine-grained or app token whose scopes GitHub does not report that way, or
+cannot be checked because api.github.com is unreachable. Unset `GH_TOKEN` to bring the box
+up without it.
+
 `GIT_SERVICE_TOKEN` is the token for a mock Git service, which uses it to add new users
 to the service. The mock service is quite limited in scope: it is a stand-in for testing,
 not a full Git hosting service, so expect only the small set of operations it was built

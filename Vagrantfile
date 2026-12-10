@@ -1,4 +1,5 @@
 require "fileutils"
+require "net/http"
 require "shellwords"
 require "tmpdir"
 
@@ -152,6 +153,51 @@ OPTIONAL_HOST_CREDENTIALS = %w[AZURE_STORAGE_ACCOUNT_KEY OCTOPUS_API_KEY OCTOPUS
 # cannot drift apart about where it lives.
 def credential_env_file(name)
   "/etc/#{name.downcase}.env"
+end
+
+# GH_TOKEN reaches the agent's environment, where `gh` picks it up on its own, so whatever
+# the token can do the agent can do. It is meant only for pulling from ghcr.io, and the
+# narrowest GitHub token that allows that is a classic PAT with the read:packages scope
+# alone. GitHub reports a classic token's scopes in the X-OAuth-Scopes response header, so
+# the token is checked against GitHub before it is pushed into the guest. Anything that
+# cannot be confirmed is refused: an extra scope, a rejected token, a token with no
+# X-OAuth-Scopes header (fine-grained PATs, OAuth app and GitHub App tokens, whose
+# permissions the API does not report this way), and a GitHub that cannot be reached.
+GH_TOKEN_ALLOWED_SCOPES = ["read:packages"].freeze
+
+def verify_gh_token_scopes(token)
+  uri = URI("https://api.github.com/user")
+  request = Net::HTTP::Get.new(uri)
+  request["Authorization"] = "Bearer #{token}"
+  request["Accept"] = "application/vnd.github+json"
+  request["User-Agent"] = "vagrant-gh-token-check"
+  response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 10, read_timeout: 10) do |http|
+    http.request(request)
+  end
+rescue StandardError => e
+  raise "AIVagrantSandbox: could not reach api.github.com to check GH_TOKEN's scopes " \
+        "(#{e.class}: #{e.message}). Unset GH_TOKEN to bring the box up without it."
+else
+  unless response.is_a?(Net::HTTPSuccess)
+    raise "AIVagrantSandbox: GitHub rejected GH_TOKEN (HTTP #{response.code}), so its scopes " \
+          "cannot be checked. Replace it, or unset it to bring the box up without it."
+  end
+
+  header = response["x-oauth-scopes"]
+  if header.nil?
+    raise "AIVagrantSandbox: GitHub reported no scopes for GH_TOKEN, so it is not a classic " \
+          "personal access token and cannot be confirmed to be limited to " \
+          "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}. Use a classic PAT with only that scope, or " \
+          "unset GH_TOKEN."
+  end
+
+  scopes = header.split(",").map(&:strip).reject(&:empty?).sort
+  return if scopes == GH_TOKEN_ALLOWED_SCOPES.sort
+
+  raise "AIVagrantSandbox: GH_TOKEN has the scopes [#{scopes.join(', ')}], but only " \
+        "[#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}] is allowed, since the agent can use " \
+        "everything the token grants. Create a classic PAT with only " \
+        "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}, or unset GH_TOKEN."
 end
 
 # Every agent is started the same way — check --dir, collect whichever credentials the
@@ -433,6 +479,14 @@ Vagrant.configure("2") do |config|
       [name, value]
     end
   end.compact
+
+  # Checked only by the commands that push credentials into the guest, for the same reason
+  # as the HOST_CODE_DIR check above: halt, destroy and status must keep working, and have
+  # no reason to call GitHub.
+  gh_token = optional_credentials.to_h["GH_TOKEN"]
+  if gh_token && %w[up reload provision resume].include?(ARGV.first)
+    verify_gh_token_scopes(gh_token)
+  end
 
   # Quoted by Ruby rather than by hand, so that a key containing a space or a quote
   # cannot arrive in the guest as shell syntax instead of as the key. ANTHROPIC_API_KEY
