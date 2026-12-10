@@ -2253,6 +2253,57 @@ UNIT
     echo "proc-hidepid: /proc mounted $current"
   SHELL
 
+  # Cron jobs run outside any agent session, so none of a session's controls apply to them:
+  # the --disable-external-access firewall and the domain proxy are only up while a session
+  # is, and a crontab outlives the session that wrote it. Left unrestricted, the agent
+  # could schedule a job that runs later with the network open. When /etc/cron.allow
+  # exists, only the accounts listed in it may use crontab, so it lists root alone. `at`
+  # schedules jobs the same way and reads /etc/at.allow by the same rule, so it gets the
+  # same treatment if it is installed. The allow files only stop new jobs from being
+  # created, so anything the agent already scheduled is printed here, for the record, and
+  # removed.
+  config.vm.provision "cron-deny",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    printf 'root\\n' > /etc/cron.allow.new
+    chown root:root /etc/cron.allow.new
+    chmod 644 /etc/cron.allow.new
+    mv /etc/cron.allow.new /etc/cron.allow
+
+    crontab_file=/var/spool/cron/crontabs/#{AGENT_USER}
+    if [ -e "$crontab_file" ]; then
+      echo "cron-deny: removing a crontab #{AGENT_USER} had already installed:" >&2
+      sed 's/^/  /' "$crontab_file" >&2
+      rm -f "$crontab_file"
+    fi
+
+    if command -v at >/dev/null; then
+      printf 'root\\n' > /etc/at.allow.new
+      chown root:root /etc/at.allow.new
+      chmod 644 /etc/at.allow.new
+      mv /etc/at.allow.new /etc/at.allow
+      # atq run as root lists every account's jobs, the owner in the last column.
+      atq | awk -v user=#{AGENT_USER} '$NF == user { print $1 }' | while read -r job; do
+        echo "cron-deny: removing at job $job that #{AGENT_USER} had already queued:" >&2
+        at -c "$job" | tail -n 5 | sed 's/^/  /' >&2 || true
+        atrm "$job"
+      done
+    fi
+
+    # Checked rather than assumed: crontab -l exits non-zero both for "no crontab" and for
+    # "not allowed", so the message is what tells them apart.
+    if out=$(sudo -u #{AGENT_USER} crontab -l 2>&1) || ! grep -qi 'not allowed' <<< "$out"; then
+      echo "cron-deny: #{AGENT_USER} can still use crontab ($out)" >&2
+      exit 1
+    fi
+    echo "cron-deny: cron is denied to #{AGENT_USER} (/etc/cron.allow: $(paste -sd, /etc/cron.allow))"
+  SHELL
+
   # The agent's own settings and briefing files are root:root 0444, but they sit in
   # directories the agent owns (~/.claude, ~/.agents, ~/.qwen), and unlink and rename are
   # governed by write permission on the parent directory, not on the file. So the mode
