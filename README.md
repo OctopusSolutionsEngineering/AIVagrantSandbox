@@ -63,6 +63,7 @@ It is expected that:
 * The sandbox is able to read and write files from a specified host directory
 * Any changes to git repos are reviewed by a human before being pushed to the host or external systems
 * Restrictions on editing files like git hooks, GitHub workflows, and CI/CD pipelines are enforced by the harnesses and system prompts, but not by the sandbox itself
+* Project level harness configuration, e.g. `.qwen/settings.json`, is not enforced by the sandbox
 
 # Validation
 
