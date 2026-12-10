@@ -158,6 +158,11 @@ it. The optional credentials carry no such rule and are readable by commands the
 runs — which is what makes them usable from `az` or `octo`, and what to weigh before
 adding a key here.
 
+`GIT_SERVICE_TOKEN` is the token for a mock Git service, which uses it to add new users
+to the service. The mock service is quite limited in scope: it is a stand-in for testing,
+not a full Git hosting service, so expect only the small set of operations it was built
+for to work.
+
 The list itself is `OPTIONAL_HOST_CREDENTIALS` at the top of the `Vagrantfile`, and adding
 a variable name to it is all that is needed to expose that variable to the agents. The
 guest file name is derived from the name, and the provisioner that writes the file and

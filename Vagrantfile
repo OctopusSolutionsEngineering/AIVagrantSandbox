@@ -142,6 +142,9 @@ MCR_FILTER = ['^mcr[.]microsoft[.]com$', '[.]data[.]mcr[.]microsoft[.]com$'].fre
 # because it is mandatory — without it there is no agent at all — whereas these are only
 # wanted by some of the tools the agent can reach, so a host that has not exported them
 # should still be able to bring the box up.
+#
+# GIT_SERVICE_TOKEN is the token for a mock Git service, which uses it to add new users to
+# the service. The mock service is quite limited in scope; it is not a full Git host.
 OPTIONAL_HOST_CREDENTIALS = %w[AZURE_STORAGE_ACCOUNT_KEY OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY GITHUB_PACKAGE_READ GH_TOKEN OCTOPUS_SERVER_BASE64_LICENSE GIT_SERVICE_TOKEN MAILTRAP_USERNAME MAILTRAP_PASSWORD DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME OCTOPUS_CLI_SERVER].freeze
 
 # One place to derive the file name from the variable name, so that the provisioner
