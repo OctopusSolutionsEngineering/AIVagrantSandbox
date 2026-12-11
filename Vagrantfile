@@ -1119,6 +1119,12 @@ MARKDOWN
     # never stops to ask for sudo.
     curl -fsSL https://github.com/OctopusDeploy/cli/raw/main/scripts/install.sh | bash
 
+    # The install script leaves the binary owned by the agent account, which makes a
+    # system-wide tool writable by the agent. Reclaim it for root so the agent cannot
+    # replace it with code that a privileged caller might later run.
+    chown root:root /usr/local/bin/octopus
+    chmod 755 /usr/local/bin/octopus
+
     # .NET SDK, from Microsoft's dotnet-install script rather than an apt repository:
     # packages.microsoft.com publishes the SDK for amd64 only, and Ubuntu's own feed
     # lags behind the current LTS, whereas the script fetches the matching build for
