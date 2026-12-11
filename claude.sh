@@ -29,6 +29,19 @@ expose_mcr=0
 expose_ghcr=0
 expose_azurite=0
 
+# --expose-GROUP-creds forwards one group of the optional credentials the host pushed into
+# the guest at `vagrant up` to the agent, for this session only:
+#   --expose-octopus-creds      OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY
+#                               OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER
+#   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
+#   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
+#   --expose-git-service-creds  GIT_SERVICE_TOKEN
+#   --expose-mailtrap-creds     MAILTRAP_USERNAME MAILTRAP_PASSWORD
+#   --expose-dockerhub-creds    DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME
+# None of them reach the agent otherwise. ANTHROPIC_API_KEY is not affected. See
+# HOST_CREDENTIAL_GROUPS in the Vagrantfile.
+expose_creds=()
+
 # With --prompt (or -p), Claude Code runs the prompt non-interactively (`claude -p`),
 # prints the result and exits instead of opening an interactive session. Tracked
 # separately from the text so that an empty prompt still counts as having been given.
@@ -171,6 +184,11 @@ while [ $# -gt 0 ]; do
       allow_domains+=(octopus.com octopus.app)
       shift
       ;;
+    --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)
+      group=${1#--expose-}
+      expose_creds+=("${group%-creds}")
+      shift
+      ;;
     --expose-azurite)
       expose_azurite=1
       shift
@@ -232,7 +250,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -348,6 +366,14 @@ if [ "${#allow_domains[@]}" -gt 0 ]; then
   echo "Domains reachable through the proxy: ${allow_domains[*]}"
   for domain in "${allow_domains[@]}"; do
     session_args="$session_args --allow-domain $(printf '%q' "$domain")"
+  done
+fi
+
+# Expanded with ${...+...} so an empty list is safe under macOS's bash 3.2.
+if [ "${#expose_creds[@]}" -gt 0 ]; then
+  echo "Credential groups forwarded to the agent: ${expose_creds[*]}"
+  for group in ${expose_creds[@]+"${expose_creds[@]}"}; do
+    session_args="$session_args --expose-creds $(printf '%q' "$group")"
   done
 fi
 

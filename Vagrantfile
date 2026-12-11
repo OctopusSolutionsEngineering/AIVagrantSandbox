@@ -156,7 +156,22 @@ GHCR_FILTER = ['^ghcr[.]io$', '^pkg-containers[.]githubusercontent[.]com$'].free
 #
 # GIT_SERVICE_TOKEN is the token for a mock Git service, which uses it to add new users to
 # the service. The mock service is quite limited in scope; it is not a full Git host.
-OPTIONAL_HOST_CREDENTIALS = %w[AZURE_STORAGE_ACCOUNT_KEY OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY GITHUB_PACKAGE_READ GH_TOKEN OCTOPUS_SERVER_BASE64_LICENSE GIT_SERVICE_TOKEN MAILTRAP_USERNAME MAILTRAP_PASSWORD DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME OCTOPUS_CLI_SERVER].freeze
+#
+# Being in the guest is not the same as reaching the agent. The credentials are grouped
+# by the service they belong to, and a launcher forwards a group only for a session that
+# asked for it with --expose-creds GROUP, which the host scripts send for
+# --expose-GROUP-creds (--expose-octopus-creds and so on). A session that asks for none
+# gets none of them. ANTHROPIC_API_KEY is not in any group: claude-agent always needs it.
+HOST_CREDENTIAL_GROUPS = {
+  "octopus"     => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER],
+  "azure"       => %w[AZURE_STORAGE_ACCOUNT_KEY],
+  "github"      => %w[GITHUB_PACKAGE_READ GH_TOKEN],
+  "git-service" => %w[GIT_SERVICE_TOKEN],
+  "mailtrap"    => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD],
+  "dockerhub"   => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME],
+}.transform_values(&:freeze).freeze
+
+OPTIONAL_HOST_CREDENTIALS = HOST_CREDENTIAL_GROUPS.values.flatten.freeze
 
 # One place to derive the file name from the variable name, so that the provisioner
 # writing the file, the launcher sourcing it, and the sandbox rule denying reads of it
@@ -221,7 +236,8 @@ end
 # from the `bash -lc` below however the PATH was set up.
 #
 # `required_credentials` are sourced unconditionally and their absence is fatal;
-# `optional_credentials` are forwarded when present and passed over when not.
+# `optional_credentials` are [group, name, file] triples, forwarded only when the launcher
+# is given --expose-creds GROUP for their group, and then only when present.
 #
 # `fixed_env` is plain NAME=value settings, not secrets, that are always set for the agent.
 # They are exported the same way as the credentials, so they are in place before the
@@ -231,18 +247,24 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
     ". #{file}\nagent_env+=(#{var}=\"$#{var}\")\n"
   }.join
 
+  groups = optional_credentials.map(&:first).uniq
   optional =
     if optional_credentials.empty?
       ""
     else
-      pairs = optional_credentials.map { |var, file| "#{var}:#{file}" }.join(" ")
+      triples = optional_credentials.map { |group, var, file| "#{group}:#{var}:#{file}" }.join(" ")
       <<~OPTIONAL
-        # The optional credentials, as name:file pairs so this script never has to re-derive
-        # one from the other. Whatever the host provided is forwarded; whatever it did not is
-        # passed over, which is why the file is tested rather than assumed.
-        for entry in #{pairs}; do
-          var=${entry%%:*}
-          file=${entry#*:}
+        # The optional credentials, as group:name:file triples so this script never has to
+        # re-derive one from another. Only the groups the session asked for with
+        # --expose-creds are forwarded. Within those, whatever the host provided is
+        # forwarded and whatever it did not is passed over, which is why the file is tested
+        # rather than assumed.
+        for entry in #{triples}; do
+          group=${entry%%:*}
+          rest=${entry#*:}
+          var=${rest%%:*}
+          file=${rest#*:}
+          [[ " ${exposed_groups[*]-} " == *" $group "* ]] || continue
           [ -r "$file" ] || continue
           . "$file"
           agent_env+=("$var=${!var-}")
@@ -263,8 +285,6 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
     # account, so this is the only point at which they can be picked up at all.
     agent_env=(#{fixed_env.map { |var, value| Shellwords.escape("#{var}=#{value}") }.join(" ")})
 
-    #{credentials}
-
     # --dir is the directory the agent should start in, given relative to the synced
     # tree. #{name.sub("-agent", "")}.sh sends the directory it was called from on the host, which is the
     # same tree under a different prefix, so the relative path is all that travels.
@@ -275,11 +295,18 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
     # *_proxy variables. agent-session passes it when the session was given domains to
     # allow. Loopback is exempt, so the forwarded host ports keep working directly.
     #
+    # --expose-creds GROUP (repeatable) forwards that group's optional credentials (see
+    # HOST_CREDENTIAL_GROUPS in the Vagrantfile; here: #{groups.empty? ? "none" : groups.join(", ")}).
+    # Without it none of them reach the agent. An unknown group is refused rather than
+    # ignored, so a typo cannot quietly start a session without the credentials it wanted.
+    #
     # Anything left on the command line after these options is passed through to the
     # agent untouched.
     code_root=#{GUEST_CODE_DIR}
     target=$code_root
     rel=
+    known_groups=" #{groups.join(" ")} "
+    exposed_groups=()
 
     while [ "$#" -gt 0 ]; do
       case $1 in
@@ -299,11 +326,25 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
           )
           shift
           ;;
+        --expose-creds)
+          if [ "$#" -lt 2 ]; then
+            echo "#{name}: --expose-creds needs a value" >&2
+            exit 2
+          fi
+          if [[ $known_groups != *" $2 "* ]]; then
+            echo "#{name}: unknown credential group '$2' (known:$known_groups)" >&2
+            exit 2
+          fi
+          exposed_groups+=("$2")
+          shift 2
+          ;;
         *)
           break
           ;;
       esac
     done
+
+    #{credentials}
 
     # Validated, but never fatal: a --dir that cannot be honoured should still get you a
     # working agent at the root rather than no agent at all. The one thing worth being
@@ -536,8 +577,10 @@ Vagrant.configure("2") do |config|
       "    fi\n"
     end.join
 
-  optional_credential_pairs =
-    OPTIONAL_HOST_CREDENTIALS.map { |name| [name, credential_env_file(name)] }
+  optional_credential_triples =
+    HOST_CREDENTIAL_GROUPS.flat_map do |group, names|
+      names.map { |name| [group, name, credential_env_file(name)] }
+    end
 
   # ANTHROPIC_API_KEY is deliberately absent from qwen-agent's set: Qwen has no use for
   # it, and a launcher that never forwards it is one fewer place the key can reach.
@@ -546,7 +589,7 @@ Vagrant.configure("2") do |config|
       name: "claude-agent",
       command: "claude",
       required_credentials: [["ANTHROPIC_API_KEY", "/etc/anthropic_api_key.env"]],
-      optional_credentials: optional_credential_pairs,
+      optional_credentials: optional_credential_triples,
     ),
     "qwen-agent" => agent_launcher(
       name: "qwen-agent",
@@ -555,7 +598,7 @@ Vagrant.configure("2") do |config|
         "QWEN_TELEMETRY_ENABLED" => "false",
         "QWEN_CODE_SUPPRESS_YOLO_WARNING" => "1",
       },
-      optional_credentials: optional_credential_pairs,
+      optional_credentials: optional_credential_triples,
     ),
   }
 
@@ -1800,7 +1843,7 @@ nfttable=agent_egress
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--expose-creds GROUP]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
@@ -1810,6 +1853,9 @@ expose_dockerhub=0
 expose_mcr=0
 expose_ghcr=0
 domains=()
+# Credential groups to hand on to the launcher as --expose-creds, which checks them
+# against the groups it knows; here they are only held to the shape of a group name.
+cred_groups=()
 
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -1828,6 +1874,15 @@ while [ "$#" -gt 0 ]; do
     --expose-ghcr)
       expose_ghcr=1
       shift
+      ;;
+    --expose-creds)
+      [ "$#" -ge 2 ] || usage
+      if ! [[ $2 =~ ^[a-z0-9-]+$ ]]; then
+        echo "agent-session: '$2' is not a credential group name, refusing to start" >&2
+        exit 2
+      fi
+      cred_groups+=("$2")
+      shift 2
       ;;
     --allow-domain)
       [ "$#" -ge 2 ] || usage
@@ -2003,6 +2058,9 @@ fi
 
 launcher_args=()
 [ "${#domains[@]}" -eq 0 ] || launcher_args+=(--use-proxy)
+for group in ${cred_groups[@]+"${cred_groups[@]}"}; do
+  launcher_args+=(--expose-creds "$group")
+done
 
 # Not exec'd, so that this shell is still here to run the EXIT trap afterwards.
 status=0

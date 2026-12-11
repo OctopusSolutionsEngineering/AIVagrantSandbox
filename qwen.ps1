@@ -67,6 +67,21 @@ $exposeMcr = $false
 $exposeGhcr = $false
 $exposeAzurite = $false
 
+# --expose-GROUP-creds forwards one group of the optional credentials the host pushed into
+# the guest at `vagrant up` to the agent, for this session only:
+#   --expose-octopus-creds      OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY
+#                               OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER
+#   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
+#   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
+#   --expose-git-service-creds  GIT_SERVICE_TOKEN
+#   --expose-mailtrap-creds     MAILTRAP_USERNAME MAILTRAP_PASSWORD
+#   --expose-dockerhub-creds    DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME
+# None of them reach the agent otherwise. ANTHROPIC_API_KEY is not affected. See
+# HOST_CREDENTIAL_GROUPS in the Vagrantfile.
+$credentialGroupFlags = @('--expose-octopus-creds', '--expose-azure-creds', '--expose-github-creds',
+    '--expose-git-service-creds', '--expose-mailtrap-creds', '--expose-dockerhub-creds')
+$exposeCreds = @()
+
 # With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
 # default, like Azurite's.
 $exposeStrata = $false
@@ -186,6 +201,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($credentialGroupFlags -contains $arg) {
+         $exposeCreds += $arg.ToLowerInvariant() -replace '^--expose-', '' -replace '-creds$', ''
+         $i += 1
+         continue
+     }
      if ($arg -eq '--expose-azurite') {
          $exposeAzurite = $true
          $i += 1
@@ -254,7 +274,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -488,6 +508,12 @@ if ($allowDomains.Count -gt 0) {
     Write-Host "Domains reachable through the proxy: $($allowDomains -join ' ')"
     foreach ($domain in $allowDomains) {
         $sessionArgs += ' --allow-domain ' + (ConvertTo-ShellQuoted $domain)
+    }
+}
+if ($exposeCreds.Count -gt 0) {
+    Write-Host "Credential groups forwarded to the agent: $($exposeCreds -join ' ')"
+    foreach ($group in $exposeCreds) {
+        $sessionArgs += ' --expose-creds ' + (ConvertTo-ShellQuoted $group)
     }
 }
 $launchCmd = "exec sudo /usr/local/sbin/agent-session$sessionArgs -- qwen-agent $agentArgs"

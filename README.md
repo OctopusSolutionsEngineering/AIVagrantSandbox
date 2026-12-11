@@ -107,22 +107,22 @@ $env:VAGRANT_DOTFILE_PATH = Join-Path $HOME '.vagrant-dots/aivagrantsandbox'
 Credentials are read from the environment of the shell that runs `vagrant up` and written
 into the guest as root-owned files under `/etc`, refreshed on every boot.
 
-| Variable | Required | Guest file |
-| --- | --- | --- |
-| `ANTHROPIC_API_KEY` | yes — `vagrant up` fails without it | `/etc/anthropic_api_key.env` |
-| `AZURE_STORAGE_ACCOUNT_KEY` | no | `/etc/azure_storage_account_key.env` |
-| `OCTOPUS_API_KEY` | no | `/etc/octopus_api_key.env` |
-| `OCTOPUS_APIKEY` | no | `/etc/octopus_apikey.env` |
-| `OCTOPUS_URL` | no | `/etc/octopus_url.env` |
-| `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` |
-| `GH_TOKEN` | no | `/etc/gh_token.env` |
-| `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` |
-| `GIT_SERVICE_TOKEN` | no | `/etc/git_service_token.env` |
-| `MAILTRAP_USERNAME` | no | `/etc/mailtrap_username.env` |
-| `MAILTRAP_PASSWORD` | no | `/etc/mailtrap_password.env` |
-| `DOCKER_HUB_TOKEN` | no | `/etc/docker_hub_token.env` |
-| `DOCKER_HUB_USERNAME` | no | `/etc/docker_hub_username.env` |
-| `OCTOPUS_CLI_SERVER` | no | `/etc/octopus_cli_server.env` |
+| Variable | Required | Guest file | Forwarded to the agent |
+| --- | --- | --- | --- |
+| `ANTHROPIC_API_KEY` | yes — `vagrant up` fails without it | `/etc/anthropic_api_key.env` | always (`claude-agent` only) |
+| `AZURE_STORAGE_ACCOUNT_KEY` | no | `/etc/azure_storage_account_key.env` | with `--expose-azure-creds` |
+| `OCTOPUS_API_KEY` | no | `/etc/octopus_api_key.env` | with `--expose-octopus-creds` |
+| `OCTOPUS_APIKEY` | no | `/etc/octopus_apikey.env` | with `--expose-octopus-creds` |
+| `OCTOPUS_URL` | no | `/etc/octopus_url.env` | with `--expose-octopus-creds` |
+| `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` | with `--expose-github-creds` |
+| `GH_TOKEN` | no | `/etc/gh_token.env` | with `--expose-github-creds` |
+| `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` | with `--expose-octopus-creds` |
+| `GIT_SERVICE_TOKEN` | no | `/etc/git_service_token.env` | with `--expose-git-service-creds` |
+| `MAILTRAP_USERNAME` | no | `/etc/mailtrap_username.env` | with `--expose-mailtrap-creds` |
+| `MAILTRAP_PASSWORD` | no | `/etc/mailtrap_password.env` | with `--expose-mailtrap-creds` |
+| `DOCKER_HUB_TOKEN` | no | `/etc/docker_hub_token.env` | with `--expose-dockerhub-creds` |
+| `DOCKER_HUB_USERNAME` | no | `/etc/docker_hub_username.env` | with `--expose-dockerhub-creds` |
+| `OCTOPUS_CLI_SERVER` | no | `/etc/octopus_cli_server.env` | with `--expose-octopus-creds` |
 
 ```bash
 export ANTHROPIC_API_KEY='your-key-here'
@@ -150,8 +150,18 @@ the guest to revoke it.
 The files are root-owned and mode 600, so the `claude` account cannot read them itself.
 They are picked up by the root-owned launchers — `/usr/local/sbin/claude-agent` and
 `/usr/local/sbin/qwen-agent` — which forward them into the agent's environment and then
-drop to that account. Both launchers forward the optional credentials; only
-`claude-agent` forwards `ANTHROPIC_API_KEY`, since Qwen has no use for it.
+drop to that account. Only `claude-agent` forwards `ANTHROPIC_API_KEY`, since Qwen has
+no use for it, and it always does.
+
+The optional credentials are grouped by service, and neither launcher forwards a group
+unless the session asks for it: pass `--expose-octopus-creds`, `--expose-azure-creds`,
+`--expose-github-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
+`--expose-dockerhub-creds` to `claude.sh`/`claude.ps1`/`qwen.sh`/`qwen.ps1` (each can be
+combined with the others). A session given none of them starts with no optional
+credentials in its environment, even though the files are in the guest. The groups are
+defined by `HOST_CREDENTIAL_GROUPS` in the Vagrantfile. Note that `--expose-octopus-creds`
+only puts the keys in the environment; `--expose-octopus` is still needed for the agent to
+reach an Octopus Cloud instance.
 
 `ANTHROPIC_API_KEY` is additionally denied to Claude Code's own sandboxed Bash tool by
 `/etc/claude-code/managed-settings.json`, so a command the agent runs cannot read or leak
@@ -241,6 +251,12 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-ghcr` | flag | Let the guest's rootless Docker reach GitHub Container Registry (`ghcr.io`) while external access is disabled. **Not pull-only**: pushes get through too, and a warning is printed at startup (see [GHCR pulls](#github-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
+| `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
+| `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
+| `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
+| `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
@@ -295,6 +311,12 @@ reprovision:
 | `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-ghcr` | flag | Let the guest's rootless Docker reach GitHub Container Registry (`ghcr.io`) while external access is disabled. **Not pull-only**: pushes get through too, and a warning is printed at startup (see [GHCR pulls](#github-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
+| `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
+| `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
+| `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
+| `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
 | `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |

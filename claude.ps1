@@ -29,6 +29,21 @@ $exposeMcr = $false
 $exposeGhcr = $false
 $exposeAzurite = $false
 
+# --expose-GROUP-creds forwards one group of the optional credentials the host pushed into
+# the guest at `vagrant up` to the agent, for this session only:
+#   --expose-octopus-creds      OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY
+#                               OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER
+#   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
+#   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
+#   --expose-git-service-creds  GIT_SERVICE_TOKEN
+#   --expose-mailtrap-creds     MAILTRAP_USERNAME MAILTRAP_PASSWORD
+#   --expose-dockerhub-creds    DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME
+# None of them reach the agent otherwise. ANTHROPIC_API_KEY is not affected. See
+# HOST_CREDENTIAL_GROUPS in the Vagrantfile.
+$credentialGroupFlags = @('--expose-octopus-creds', '--expose-azure-creds', '--expose-github-creds',
+    '--expose-git-service-creds', '--expose-mailtrap-creds', '--expose-dockerhub-creds')
+$exposeCreds = @()
+
 # With --prompt (or -p), Claude Code runs the prompt non-interactively (`claude -p`),
 # prints the result and exits instead of opening an interactive session. $null means no
 # prompt was given; '' is a given, empty one.
@@ -156,6 +171,10 @@ while ($i -lt $args.Count) {
         $allowDomains += @('octopus.com', 'octopus.app')
         $i += 1
     }
+    elseif ($credentialGroupFlags -contains $arg) {
+        $exposeCreds += $arg.ToLowerInvariant() -replace '^--expose-', '' -replace '-creds$', ''
+        $i += 1
+    }
     elseif ($arg -eq '--expose-azurite') {
         $exposeAzurite = $true
         $i += 1
@@ -236,7 +255,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -376,6 +395,12 @@ if ($allowDomains.Count -gt 0) {
     Write-Host "Domains reachable through the proxy: $($allowDomains -join ' ')"
     foreach ($domain in $allowDomains) {
         $sessionArgs += ' --allow-domain ' + (ConvertTo-ShellQuoted $domain)
+    }
+}
+if ($exposeCreds.Count -gt 0) {
+    Write-Host "Credential groups forwarded to the agent: $($exposeCreds -join ' ')"
+    foreach ($group in $exposeCreds) {
+        $sessionArgs += ' --expose-creds ' + (ConvertTo-ShellQuoted $group)
     }
 }
 
