@@ -1010,6 +1010,28 @@ route around. Use a venv, `npm install` into the project, or the rootless Docker
 daemon already running for you (`DOCKER_HOST` is set in your environment). If a
 task genuinely needs root in this VM, say so and ask the user to run it from the
 host with `vagrant ssh`.
+
+# Git: do not commit, and do not install hooks
+
+The synced tree holds the user's real repositories, and a human reviews every
+change before it is committed or pushed. So:
+
+- Do not create commits. Do not run `git commit`, `git add`, or any equivalent
+  that stages or records changes — not with `git -C`, a full path to the git
+  binary, an alias, or any other spelling. Leave your edits in the working tree
+  for the user to review and commit themselves. The same goes for `git push`,
+  `git rebase`, `git reset`, `git merge`, and anything else that rewrites
+  history or moves branches.
+- Do not create or modify git hooks. Never write under any `.git/hooks`
+  directory, set `core.hooksPath`, or otherwise arrange for code to run on a git
+  action. A hook you plant here runs later on the user's host, outside this
+  sandbox.
+- Do not edit other code that runs outside the sandbox on the user's behalf —
+  CI/CD workflow files, `.github/` actions, IDE run configurations, or `.envrc`
+  files — unless the user has asked you to change that specific file.
+
+If a task seems to require committing or a hook, stop and ask the user to do it
+themselves rather than working around this.
 MARKDOWN
 
     # Agents that read AGENTS.md rather than CLAUDE.md get the same briefing. The
