@@ -238,6 +238,7 @@ Both accept the same network options as the QWEN scripts:
 | Argument | Type | Description |
 | --- | --- | --- |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy (see [Restricting network access](#restricting-network-access)) |
+| `--allow-cidr CIDR` | string, repeatable | Let the agent and its containers connect directly to the IPv4 or IPv6 range `CIDR` (or a single address) past the firewall, without the proxy (a value can also be a comma-separated list; see [Allowing address ranges](#allowing-address-ranges)); has no effect with `--enable-external-access` |
 | `--allow-mcp-server NAME` | string, repeatable | Let Claude start the MCP server `NAME` from its configuration (a value can also be a comma-separated list). No MCP server starts otherwise: the guest's root-owned `/etc/claude-code/managed-settings.json` sets `allowedMcpServers` to the servers given here, and to an empty list without them, and `allowManagedMcpServersOnly` stops user and project settings from adding to it. |
 | `--model NAME` | string | Override the model for this session (`claude --model NAME`): an alias such as `opus` or `sonnet`, or a full model ID such as `claude-opus-5-5` |
 | `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`claude --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
@@ -305,6 +306,7 @@ reprovision:
 | `--capture-session` | flag | When QWEN exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--capture-output` | flag | With `--prompt`, save the run's final output (the text of QWEN's last reply, without its thinking or tool calls) to `output.txt` in the directory the script was called from. Works with or without `--stream`; not written if the run failed |
 | `--allow-domain DOMAIN` | string, repeatable | Let the agent reach `DOMAIN` and its subdomains through the guest's proxy, (see below) |
+| `--allow-cidr CIDR` | string, repeatable | Let the agent and its containers connect directly to the IPv4 or IPv6 range `CIDR` (or a single address) past the firewall, without the proxy (a value can also be a comma-separated list; see [Allowing address ranges](#allowing-address-ranges)); has no effect with `--enable-external-access` |
 | `--allow-mcp-server NAME` | string, repeatable | Let QWEN start the MCP server `NAME` from its settings (a value can also be a comma-separated list, and a name can be a glob such as `*puppeteer*`). No MCP server starts otherwise: the guest's root-owned `/etc/qwen-code/settings.json` sets `mcp.allowed` to the servers given here. Without them, it sets an empty list and also denies every server with `mcp.excluded: ["*"]`, which the user's and project's settings can't override |
 | `--enable-external-access` | flag | Give the agent normal network access; without it, everything except loopback and the proxy is blocked (see below) |
 | `--expose-dockerhub` | flag | Let the guest's rootless Docker pull (but not push) images from Docker Hub while external access is disabled (see [Docker Hub pulls](#docker-hub-pulls)); has no effect with `--enable-external-access` |
@@ -357,6 +359,25 @@ the `agent-proxy` and `agent-proxy-dns` systemd units. The allowlist is in
 
 With `--enable-external-access`, the proxy only applies to tools that honour the proxy
 variables. Anything that ignores them still has the normal network.
+
+### Allowing address ranges
+
+`--allow-cidr CIDR` (repeatable; a value can also be a comma-separated list) lets
+connections to an IPv4 or IPv6 address range through the firewall described below, for
+example a database or an internal service on the LAN:
+
+```bash
+./claude.sh --allow-cidr 10.20.0.0/16 --allow-cidr 192.168.1.50,fd00:1234::/64
+```
+
+A bare address is taken as a single host (`/32` or `/128`), and host bits are cleared
+(`10.1.2.3/8` becomes `10.0.0.0/8`); anything that isn't an address or range stops the
+launch. The range is reached directly, not through the proxy, by every account in the guest
+(the agent's included) and by containers the agent starts. DNS is not opened up: lookups are
+still answered by the proxy's forwarder for the allowed domains alone, even when the
+resolver they were sent to is inside the range, so reach hosts in it by address or add
+their domains with `--allow-domain`. `0.0.0.0/0` or `::/0` lifts the firewall for that
+address family entirely. With `--enable-external-access`, the option has no effect.
 
 ### External access is disabled by default
 

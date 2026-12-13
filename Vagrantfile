@@ -1800,6 +1800,15 @@ DROPIN
     # --allow-domain (repeatable, comma-separated values accepted) sets the proxy's
     # allowlist and has the agent use the proxy. A domain also allows its subdomains.
     #
+    # --allow-cidr (repeatable, comma-separated values accepted) lets connections to an
+    # IPv4 or IPv6 address range through the firewall that --disable-external-access puts
+    # up, from every account on the guest and from containers alike, and directly rather
+    # than through the proxy. A bare address is taken as a single host. DNS is not affected:
+    # lookups are still sent to the proxy's forwarder even when they are bound for an
+    # address in the range, so a resolver in it does not open up every domain. A range of
+    # /0 lifts the firewall for that address family altogether. Without
+    # --disable-external-access the option does nothing, as nothing is blocked.
+    #
     # --disable-external-access refuses every new outbound connection except over the
     # loopback interface, for the length of the session. Only root, vagrant and the proxy's
     # own account are exempt, so a new account (or a service the agent can drive) is
@@ -1872,7 +1881,7 @@ nfttable=agent_egress
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--expose-creds GROUP]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--allow-cidr CIDR[,CIDR...]]... [--expose-creds GROUP]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
@@ -1882,6 +1891,10 @@ expose_dockerhub=0
 expose_mcr=0
 expose_ghcr=0
 domains=()
+# Address ranges let through the firewall, in normalised form, split by family because
+# iptables and ip6tables each take only their own.
+cidrs4=()
+cidrs6=()
 # Credential groups to hand on to the launcher as --expose-creds, which checks them
 # against the groups it knows; here they are only held to the shape of a group name.
 cred_groups=()
@@ -1929,6 +1942,31 @@ while [ "$#" -gt 0 ]; do
           exit 2
         fi
         domains+=("$domain")
+      done
+      shift 2
+      ;;
+    --allow-cidr)
+      [ "$#" -ge 2 ] || usage
+      IFS=, read -r -a parts <<< "$2"
+      for cidr in "${parts[@]}"; do
+        cidr=$(printf '%s' "$cidr" | tr -d '[:space:]')
+        [ -n "$cidr" ] || continue
+        # Parsed by Python's ipaddress rather than a regex, which would be hard to get
+        # right for IPv6. Host bits are cleared (10.1.2.3/8 becomes 10.0.0.0/8), since nft
+        # refuses a prefix with them set. Prints "4 RANGE" or "6 RANGE".
+        if ! parsed=$(python3 -I -c '
+import ipaddress, sys
+n = ipaddress.ip_network(sys.argv[1], strict=False)
+print(n.version, n)
+' "$cidr" 2>/dev/null); then
+          echo "agent-session: '$cidr' is not an IP address or CIDR range, refusing to start" >&2
+          exit 2
+        fi
+        case $parsed in
+          "4 "*) cidrs4+=("${parsed#4 }") ;;
+          "6 "*) cidrs6+=("${parsed#6 }") ;;
+          *) echo "agent-session: could not parse '$cidr', refusing to start" >&2; exit 2 ;;
+        esac
       done
       shift 2
       ;;
@@ -2006,6 +2044,14 @@ install_firewall() {
   # packets are accepted rather than all established ones, so a connection a container
   # opened to the outside before the rules went in is cut off too: its outbound packets
   # are original-direction, and go out of no Docker bridge. Applies to IPv4 and IPv6.
+  # The --allow-cidr ranges are accepted whatever interface they leave by.
+  local cidr_rules=
+  for cidr in ${cidrs4[@]+"${cidrs4[@]}"}; do
+    cidr_rules+="    ip daddr $cidr counter accept"$'\n'
+  done
+  for cidr in ${cidrs6[@]+"${cidrs6[@]}"}; do
+    cidr_rules+="    ip6 daddr $cidr counter accept"$'\n'
+  done
   rule nft -f - <<NFT
 table inet $nfttable {
   chain forward {
@@ -2013,15 +2059,25 @@ table inet $nfttable {
     ct state established,related ct direction reply counter accept
     oifname "docker0" counter accept
     oifname "br-*" counter accept
-    counter reject with icmpx type admin-prohibited
+$cidr_rules    counter reject with icmpx type admin-prohibited
   }
 }
 NFT
 
   for ipt in iptables ip6tables; do
     command -v $ipt >/dev/null 2>&1 || { echo "agent-session: $ipt is not installed" >&2; exit 1; }
+    if [ "$ipt" = iptables ]; then
+      allowed=(${cidrs4[@]+"${cidrs4[@]}"})
+    else
+      allowed=(${cidrs6[@]+"${cidrs6[@]}"})
+    fi
     rule $ipt -N $chain
     rule $ipt -A $chain -o lo -j ACCEPT
+    # The --allow-cidr ranges, for every account, the agent's included: ahead of the
+    # rule that rejects the agent outright.
+    for cidr in ${allowed[@]+"${allowed[@]}"}; do
+      rule $ipt -A $chain -d "$cidr" -j ACCEPT
+    done
     # Before the ESTABLISHED rule: a connection the agent account opened before the rules
     # went in (from an earlier session without this flag, kept by a process left running in
     # the background) would otherwise stay usable, and a tunnel over it reaches anywhere.
@@ -2040,6 +2096,9 @@ NFT
     rule $ipt -A $fwdchain -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN
     rule $ipt -A $fwdchain -o docker0 -j RETURN
     rule $ipt -A $fwdchain -o br-+ -j RETURN
+    for cidr in ${allowed[@]+"${allowed[@]}"}; do
+      rule $ipt -A $fwdchain -d "$cidr" -j RETURN
+    done
     rule $ipt -A $fwdchain -j REJECT
     rule $ipt -I FORWARD -j $fwdchain
   done
@@ -2073,6 +2132,9 @@ if [ "$disable_external_access" = 1 ]; then
   trap 'exit 129' HUP
   trap 'exit 143' TERM
   install_firewall
+  if [ "${#cidrs4[@]}" -gt 0 ] || [ "${#cidrs6[@]}" -gt 0 ]; then
+    echo "Address ranges let through the firewall:" ${cidrs4[@]+"${cidrs4[@]}"} ${cidrs6[@]+"${cidrs6[@]}"}
+  fi
   # Fatal like the firewall: a dockerd left open would be a way out the agent was not
   # given. The EXIT trap opens it again afterwards.
   docker_exceptions=()

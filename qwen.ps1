@@ -18,6 +18,13 @@ $enableExternalAccess = $false
 # allowed otherwise.
 $allowDomains = @()
 
+# --allow-cidr CIDR (repeatable; a value may also be a comma-separated list) lets the
+# agent, and the containers it starts, connect directly to that IPv4 or IPv6 address
+# range (or a single address) while external access is disabled, bypassing the proxy.
+# DNS still only resolves the allowed domains. Has no effect with
+# --enable-external-access.
+$allowCidrs = @()
+
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.
 $prompt = $null
@@ -260,7 +267,7 @@ while ($i -lt $args.Count) {
          $i += 2
          continue
      }
-     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--allow-domain') {
+     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--allow-domain' -or $arg -eq '--allow-cidr') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
              exit 1
@@ -270,11 +277,12 @@ while ($i -lt $args.Count) {
          elseif ($arg -eq '--context-window-size') { $contextWindowSize = [string] $args[$i + 1] }
          elseif ($arg -eq '--prompt' -or $arg -eq '-p') { $prompt = [string] $args[$i + 1] }
          elseif ($arg -eq '--allow-domain') { $allowDomains += [string] $args[$i + 1] }
+         elseif ($arg -eq '--allow-cidr') { $allowCidrs += [string] $args[$i + 1] }
          else { $ollamaHost = [string] $args[$i + 1] }
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -463,7 +471,8 @@ if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or 
 # Everything goes through agent-session, a root-owned wrapper the Vagrantfile installs in
 # the guest, which sets up the session's network restrictions before handing over to the
 # launcher, and takes them down again afterwards: --allow-domain starts the proxy with
-# those domains allowed and points the agent at it; --disable-external-access refuses
+# those domains allowed and points the agent at it; --allow-cidr lets those address
+# ranges through the firewall; --disable-external-access refuses
 # every new outbound connection except over loopback, with only root, vagrant and the
 # proxy's own account exempt, and DNS answered for the allowed domains alone; containers
 # the agent starts can reach each other and the guest's published ports but nothing off
@@ -502,6 +511,17 @@ if ($exposeGhcr) {
         Write-Host 'GitHub Container Registry reachable by the guest''s dockerd'
         [Console]::Error.WriteLine("qwen.ps1: WARNING: --expose-ghcr is not pull-only. GHCR accepts pushes, and the guest cannot tell them apart from pulls, so the agent can push packages (and with them, data) using any token with write:packages, including one supplied in a prompt. GH_TOKEN itself is checked to be read:packages only.")
         $sessionArgs += ' --expose-ghcr'
+    }
+}
+if ($allowCidrs.Count -gt 0) {
+    if ($enableExternalAccess) {
+        [Console]::Error.WriteLine("qwen.ps1: --allow-cidr has no effect with --enable-external-access, which already leaves the network open")
+    }
+    else {
+        Write-Host "Address ranges reachable directly, past the firewall: $($allowCidrs -join ' ')"
+        foreach ($cidr in $allowCidrs) {
+            $sessionArgs += ' --allow-cidr ' + (ConvertTo-ShellQuoted $cidr)
+        }
     }
 }
 if ($allowDomains.Count -gt 0) {

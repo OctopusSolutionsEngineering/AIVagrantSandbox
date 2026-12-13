@@ -18,6 +18,13 @@ enable_external_access=0
 # allowed otherwise.
 allow_domains=()
 
+# --allow-cidr CIDR (repeatable; a value may also be a comma-separated list) lets the
+# agent, and the containers it starts, connect directly to that IPv4 or IPv6 address
+# range (or a single address) while external access is disabled, bypassing the proxy.
+# DNS still only resolves the allowed domains. Has no effect with
+# --enable-external-access.
+allow_cidrs=()
+
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. Tracked separately from the text so that an empty
 # prompt still counts as having been given.
@@ -247,7 +254,7 @@ while [ $# -gt 0 ]; do
          add_forward_ports "$1" "$2"
          shift 2
           ;;
-      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --allow-domain)
+      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --allow-domain | --allow-cidr)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
         case $1 in
              --model)                 model=$2 ;;
@@ -256,11 +263,12 @@ while [ $# -gt 0 ]; do
              --ollama-host)           ollama_host=$2 ;;
              --prompt | -p)           prompt=$2; have_prompt=1 ;;
              --allow-domain)          allow_domains+=("$2") ;;
+             --allow-cidr)            allow_cidrs+=("$2") ;;
         esac
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -434,6 +442,7 @@ fi
 # launcher, and takes them down again afterwards:
 #   --allow-domain              starts the proxy with those domains allowed, and points
 #                               the agent at it
+#   --allow-cidr                lets those address ranges through the firewall below
 #   --disable-external-access   refuses every new outbound connection except over
 #                               loopback, for the length of the session; only root,
 #                               vagrant and the proxy's own account are exempt, and DNS is
@@ -474,6 +483,16 @@ if [ "$expose_ghcr" = 1 ]; then
     echo "GitHub Container Registry reachable by the guest's dockerd"
     echo "$(basename "$0"): WARNING: --expose-ghcr is not pull-only. GHCR accepts pushes, and the guest cannot tell them apart from pulls, so the agent can push packages (and with them, data) using any token with write:packages, including one supplied in a prompt. GH_TOKEN itself is checked to be read:packages only." >&2
     session_args="$session_args --expose-ghcr"
+  fi
+fi
+if [ "${#allow_cidrs[@]}" -gt 0 ]; then
+  if [ "$enable_external_access" = 1 ]; then
+    echo "$(basename "$0"): --allow-cidr has no effect with --enable-external-access, which already leaves the network open" >&2
+  else
+    echo "Address ranges reachable directly, past the firewall: ${allow_cidrs[*]}"
+    for cidr in "${allow_cidrs[@]}"; do
+      session_args="$session_args --allow-cidr $(printf '%q' "$cidr")"
+    done
   fi
 fi
 if [ "${#allow_domains[@]}" -gt 0 ]; then

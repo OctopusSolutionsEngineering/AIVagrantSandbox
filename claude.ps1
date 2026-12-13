@@ -147,6 +147,12 @@ function Add-ForwardRemotes([string] $value) {
 # and claude.ai cover login too. --expose-octopus adds octopus.com and octopus.app
 # (Octopus Cloud instances), for Octopus Deploy; they are not allowed otherwise.
 $allowDomains = @('anthropic.com', 'platform.claude.com', 'claude.ai')
+# --allow-cidr CIDR (repeatable; a value may also be a comma-separated list) lets the
+# agent, and the containers it starts, connect directly to that IPv4 or IPv6 address
+# range (or a single address) while external access is disabled, bypassing the proxy.
+# DNS still only resolves the allowed domains. Has no effect with
+# --enable-external-access.
+$allowCidrs = @()
 
 $i = 0
 while ($i -lt $args.Count) {
@@ -254,8 +260,16 @@ while ($i -lt $args.Count) {
         $allowDomains += [string] $args[$i + 1]
         $i += 2
     }
+    elseif ($arg -eq '--allow-cidr') {
+        if ($i + 1 -ge $args.Count) {
+            [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
+            exit 1
+        }
+        $allowCidrs += [string] $args[$i + 1]
+        $i += 2
+    }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -389,6 +403,17 @@ if ($exposeGhcr) {
         Write-Host 'GitHub Container Registry reachable by the guest''s dockerd'
         [Console]::Error.WriteLine("claude.ps1: WARNING: --expose-ghcr is not pull-only. GHCR accepts pushes, and the guest cannot tell them apart from pulls, so the agent can push packages (and with them, data) using any token with write:packages, including one supplied in a prompt. GH_TOKEN itself is checked to be read:packages only.")
         $sessionArgs += ' --expose-ghcr'
+    }
+}
+if ($allowCidrs.Count -gt 0) {
+    if ($enableExternalAccess) {
+        [Console]::Error.WriteLine("claude.ps1: --allow-cidr has no effect with --enable-external-access, which already leaves the network open")
+    }
+    else {
+        Write-Host "Address ranges reachable directly, past the firewall: $($allowCidrs -join ' ')"
+        foreach ($cidr in $allowCidrs) {
+            $sessionArgs += ' --allow-cidr ' + (ConvertTo-ShellQuoted $cidr)
+        }
     }
 }
 if ($allowDomains.Count -gt 0) {
