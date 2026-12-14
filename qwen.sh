@@ -356,6 +356,13 @@ if [ ! -f Vagrantfile ]; then
   exit 1
 fi
 
+# Start the VM if it is not already running. vagrant's output goes to stderr so it
+# cannot mix into output captured from a --prompt run.
+if ! vagrant status --machine-readable 2>/dev/null | grep -q ',state,running'; then
+  echo "qwen.sh: the Vagrant VM is not running, running vagrant up" >&2
+  vagrant up >&2 || exit 1
+fi
+
 echo "Project Directory: $start_rel_q"
 
 # Everything after --dir is passed by the guest launcher straight through to qwen, so a

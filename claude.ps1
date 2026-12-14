@@ -370,6 +370,14 @@ catch {
     exit 1
 }
 
+# Start the VM if it is not already running. vagrant's output goes to stderr so it
+# cannot mix into output captured from a --prompt run.
+if (-not ((vagrant status --machine-readable 2>$null) -match ',state,running')) {
+    [Console]::Error.WriteLine("claude.ps1: the Vagrant VM is not running, running vagrant up")
+    vagrant up 2>&1 | ForEach-Object { [Console]::Error.WriteLine($_) }
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+}
+
 Write-Host "Project Directory: $startRelQ"
 
 $sessionArgs = ''
