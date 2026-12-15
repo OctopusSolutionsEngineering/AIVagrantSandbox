@@ -252,6 +252,7 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-ghcr` | flag | Let the guest's rootless Docker reach GitHub Container Registry (`ghcr.io`) while external access is disabled. **Not pull-only**: pushes get through too, and a warning is printed at startup (see [GHCR pulls](#github-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
+| `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
 | `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
@@ -271,7 +272,7 @@ Code itself uses, so it keeps working out of the box:
 | `anthropic.com` | The Claude API (`api.`), login (`console.`), telemetry (`statsig.`) and MCP connectors configured on claude.ai (`mcp-proxy.`) — subdomains are included |
 | `platform.claude.com`, `claude.ai` | Login and account access |
 
-`--allow-domain` and `--expose-octopus` add to these:
+`--allow-domain`, `--expose-octopus` and `--expose-github` add to these:
 
 ```bash
 ./claude.sh --allow-domain github.com
@@ -313,6 +314,7 @@ reprovision:
 | `--expose-mcr` | flag | Let the guest's rootless Docker pull images from Microsoft Container Registry (`mcr.microsoft.com`, e.g. `mcr.microsoft.com/mssql/server:2022-latest`) while external access is disabled (see [MCR pulls](#microsoft-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-ghcr` | flag | Let the guest's rootless Docker reach GitHub Container Registry (`ghcr.io`) while external access is disabled. **Not pull-only**: pushes get through too, and a warning is printed at startup (see [GHCR pulls](#github-container-registry-pulls)); has no effect with `--enable-external-access` |
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
+| `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
 | `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |

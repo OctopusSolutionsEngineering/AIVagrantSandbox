@@ -177,6 +177,10 @@ while ($i -lt $args.Count) {
         $allowDomains += @('octopus.com', 'octopus.app')
         $i += 1
     }
+    elseif ($arg -eq '--expose-github') {
+        $allowDomains += @('github.com', 'proxy.golang.org', 'sum.golang.org')
+        $i += 1
+    }
     elseif ($credentialGroupFlags -contains $arg) {
         $exposeCreds += $arg.ToLowerInvariant() -replace '^--expose-', '' -replace '-creds$', ''
         $i += 1
@@ -269,7 +273,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
