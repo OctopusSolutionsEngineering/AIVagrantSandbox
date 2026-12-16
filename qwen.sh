@@ -439,10 +439,12 @@ if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" 
   esac
 
   settings=/home/claude/.qwen/settings.json
+  # jq's --argjson needs valid JSON; null is what the filter treats as "not given".
+  context_window_json=${context_window_size:-null}
   filter='(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end)'
 
   echo "Updating $settings in the guest ..."
-  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_size' --arg m '$model' --arg r '$reasoning_effort' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
+  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_json' --arg m '$model' --arg r '$reasoning_effort' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
      && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then \
           sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=\$?; \
             sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ \$s = 0 ]; }; \
