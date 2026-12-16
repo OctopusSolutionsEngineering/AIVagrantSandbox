@@ -195,7 +195,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --expose-go)
-      allow_domains+=(go.dev golang.org dl.google.com)
+      allow_domains+=(go.dev golang.org dl.google.com storage.googleapis.com)
       shift
       ;;
     --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)

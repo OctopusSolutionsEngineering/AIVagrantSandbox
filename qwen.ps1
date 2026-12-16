@@ -215,7 +215,7 @@ while ($i -lt $args.Count) {
          continue
      }
      if ($arg -eq '--expose-go') {
-         $allowDomains += @('go.dev', 'golang.org', 'dl.google.com')
+         $allowDomains += @('go.dev', 'golang.org', 'dl.google.com', 'storage.googleapis.com')
          $i += 1
          continue
      }

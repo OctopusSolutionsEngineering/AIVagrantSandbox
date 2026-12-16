@@ -182,7 +182,7 @@ while ($i -lt $args.Count) {
         $i += 1
     }
     elseif ($arg -eq '--expose-go') {
-        $allowDomains += @('go.dev', 'golang.org', 'dl.google.com')
+        $allowDomains += @('go.dev', 'golang.org', 'dl.google.com', 'storage.googleapis.com')
         $i += 1
     }
     elseif ($credentialGroupFlags -contains $arg) {
