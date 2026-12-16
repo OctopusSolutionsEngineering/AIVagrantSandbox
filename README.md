@@ -324,7 +324,7 @@ reprovision:
 | `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
 | `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
-| `--expose-strata` | flag | Forward the host's Strata port (8080) into the guest; it is not forwarded otherwise |
+| `--expose-strata [PORT]` | flag, optional integer | Forward the host's Strata port into the guest: 8080, or `PORT` if one is given (1-65535). It is not forwarded otherwise |
 | `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |

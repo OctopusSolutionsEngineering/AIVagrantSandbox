@@ -89,9 +89,10 @@ expose_azurite=0
 # HOST_CREDENTIAL_GROUPS in the Vagrantfile.
 expose_creds=()
 
-# With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
-# default, like Azurite's.
+# With --expose-strata [PORT], the host's Strata port (8080, or PORT) is forwarded into the
+# guest. Off by default, like Azurite's.
 expose_strata=0
+strata_port=8080
 
 # With --expose-ollama, the host's Ollama port (11434) is forwarded into the guest. Off by
 # default, like Azurite's and Strata's.
@@ -232,7 +233,16 @@ while [ $# -gt 0 ]; do
           ;;
       --expose-strata)
          expose_strata=1
-         shift
+         if [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ]; then
+           if ! [[ $2 =~ ^[0-9]{1,5}$ ]] || [ $((10#$2)) -lt 1 ] || [ $((10#$2)) -gt 65535 ]; then
+             echo "qwen.sh: --expose-strata: '$2' is not a port number (1-65535)" >&2
+             exit 1
+           fi
+           strata_port=$((10#$2))
+           shift 2
+         else
+           shift
+         fi
           ;;
       --expose-ollama)
          expose_ollama=1
@@ -276,7 +286,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -577,7 +587,7 @@ fi
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
 # loopback; -L does the reverse. The ports are:
 #   10000-10002  Azurite (blob, queue and table storage), only with --expose-azurite
-#   8080         Strata, only with --expose-strata
+#   8080         Strata (or the PORT given), only with --expose-strata
 #   11434        Ollama, only with --expose-ollama
 #   --forward-port ports, forwarded -R to the same port (e.g. 64342 for the IDE's MCP server)
 #   --forward-guest-port ports, forwarded -L to the same port on the host's 127.0.0.1
@@ -592,7 +602,7 @@ if [ "$expose_azurite" = 1 ]; then
   forward_ports+=(10000 10001 10002)
 fi
 if [ "$expose_strata" = 1 ]; then
-  forward_ports+=(8080)
+  forward_ports+=("$strata_port")
 fi
 if [ "$expose_ollama" = 1 ]; then
   forward_ports+=(11434)

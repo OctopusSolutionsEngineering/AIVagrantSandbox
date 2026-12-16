@@ -89,9 +89,10 @@ $credentialGroupFlags = @('--expose-octopus-creds', '--expose-azure-creds', '--e
     '--expose-git-service-creds', '--expose-mailtrap-creds', '--expose-dockerhub-creds')
 $exposeCreds = @()
 
-# With --expose-strata, the host's Strata port (8080) is forwarded into the guest. Off by
-# default, like Azurite's.
+# With --expose-strata [PORT], the host's Strata port (8080, or PORT) is forwarded into the
+# guest. Off by default, like Azurite's.
 $exposeStrata = $false
+$strataPort = 8080
 
 # With --expose-ollama, the host's Ollama port (11434) is forwarded into the guest. Off by
 # default, like Azurite's and Strata's.
@@ -230,7 +231,18 @@ while ($i -lt $args.Count) {
      }
      if ($arg -eq '--expose-strata') {
          $exposeStrata = $true
-         $i += 1
+         $next = if ($i + 1 -lt $args.Count) { [string] $args[$i + 1] } else { '' }
+         if ($next -ne '' -and -not $next.StartsWith('-')) {
+             if ($next -notmatch '^[0-9]{1,5}$' -or [int] $next -lt 1 -or [int] $next -gt 65535) {
+                 [Console]::Error.WriteLine("qwen.ps1: --expose-strata: '$next' is not a port number (1-65535)")
+                 exit 1
+             }
+             $strataPort = [int] $next
+             $i += 2
+         }
+         else {
+             $i += 1
+         }
          continue
      }
      if ($arg -eq '--expose-ollama') {
@@ -292,7 +304,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata, --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -607,7 +619,7 @@ if ($stream -or $captureOutput) {
 # Port forwards for the session. -R makes a service on the host reachable from the guest's
 # loopback; -L does the reverse. The ports are:
 #   10000-10002  Azurite (blob, queue and table storage), only with --expose-azurite
-#   8080         Strata, only with --expose-strata
+#   8080         Strata (or the PORT given), only with --expose-strata
 #   11434        Ollama, only with --expose-ollama
 #   --forward-port ports, forwarded -R to the same port (e.g. 64342 for the IDE's MCP server)
 #   8083         forwarded -L, so the host can reach Octopus running in the guest
@@ -616,7 +628,7 @@ if ($stream -or $captureOutput) {
 # forwarded in the same direction is skipped, since ssh would only warn that the second
 # forward failed. An empty array splats to no arguments.
 if ($exposeAzurite) { $forwardPorts += @(10000, 10001, 10002) }
-if ($exposeStrata) { $forwardPorts += @(8080) }
+if ($exposeStrata) { $forwardPorts += @($strataPort) }
 if ($exposeOllama) { $forwardPorts += @(11434) }
 $extraForwards = @()
 $seenPorts = @()
