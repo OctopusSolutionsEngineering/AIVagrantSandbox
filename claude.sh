@@ -48,6 +48,13 @@ expose_creds=()
 prompt=
 have_prompt=0
 
+# --append-system-prompt TEXT adds instructions to the end of Claude Code's default system
+# prompt for this session (`claude --append-system-prompt`), in an interactive session or a
+# --prompt run alike. Tracked separately from the text, like the prompt, so that an empty
+# one is still passed.
+append_system_prompt=
+have_append_system_prompt=0
+
 # --model NAME overrides the model Claude Code would otherwise use, for this session only
 # (`claude --model NAME`). NAME is anything claude accepts: an alias such as opus or
 # sonnet, or a full model ID. Left alone when not passed, or passed empty.
@@ -254,6 +261,12 @@ while [ $# -gt 0 ]; do
       have_prompt=1
       shift 2
       ;;
+    --append-system-prompt)
+      [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
+      append_system_prompt=$2
+      have_append_system_prompt=1
+      shift 2
+      ;;
     --model)
       [ $# -ge 2 ] || { echo "claude.sh: $1 needs a value" >&2; exit 1; }
       model=$2
@@ -269,7 +282,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -473,6 +486,9 @@ if [ "$resume" = 1 ]; then
 fi
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"
+fi
+if [ "$have_append_system_prompt" = 1 ]; then
+  agent_args="$agent_args --append-system-prompt $(printf '%q' "$append_system_prompt")"
 fi
 # A new session is given its ID up front (`claude --session-id`), so it is known exactly.
 # A resumed one keeps the ID it already had, which the host cannot know when --resume was

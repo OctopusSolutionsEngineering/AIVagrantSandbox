@@ -49,6 +49,11 @@ $exposeCreds = @()
 # prompt was given; '' is a given, empty one.
 $prompt = $null
 
+# --append-system-prompt TEXT adds instructions to the end of Claude Code's default system
+# prompt for this session (`claude --append-system-prompt`), in an interactive session or a
+# --prompt run alike. $null means none was given; '' is a given, empty one. See claude.sh.
+$appendSystemPrompt = $null
+
 # --model NAME overrides the model Claude Code would otherwise use, for this session only
 # (`claude --model NAME`). NAME is anything claude accepts: an alias such as opus or
 # sonnet, or a full model ID. Left alone when not passed, or passed empty.
@@ -241,6 +246,14 @@ while ($i -lt $args.Count) {
         $prompt = [string] $args[$i + 1]
         $i += 2
     }
+    elseif ($arg -eq '--append-system-prompt') {
+        if ($i + 1 -ge $args.Count) {
+            [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
+            exit 1
+        }
+        $appendSystemPrompt = [string] $args[$i + 1]
+        $i += 2
+    }
     elseif ($arg -eq '--model') {
         if ($i + 1 -ge $args.Count) {
             [Console]::Error.WriteLine("claude.ps1: $arg needs a value")
@@ -277,7 +290,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -501,6 +514,9 @@ if ($resume) {
 }
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
+}
+if ($null -ne $appendSystemPrompt) {
+    $agentArgs += ' --append-system-prompt ' + (ConvertTo-ShellQuoted $appendSystemPrompt)
 }
 # A new session is given its ID up front (`claude --session-id`); a resumed one keeps its
 # own, which is looked up when the run is over. See claude.sh.
