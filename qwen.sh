@@ -31,6 +31,12 @@ allow_cidrs=()
 prompt=
 have_prompt=0
 
+# --append-system-prompt TEXT adds instructions to the end of qwen's system prompt for this
+# run (`qwen --append-system-prompt`), in an interactive session or a --prompt run alike.
+# Tracked separately from the text, like the prompt, so that an empty one is still passed.
+append_system_prompt=
+have_append_system_prompt=0
+
 # --resume [SESSION] resumes an earlier conversation (`qwen --resume`). With a session ID
 # it goes straight to that one; without, qwen shows its picker of the project's past
 # sessions, which needs an interactive session. The value is optional, so the next
@@ -272,7 +278,7 @@ while [ $# -gt 0 ]; do
          add_forward_ports "$1" "$2"
          shift 2
           ;;
-      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --allow-domain | --allow-cidr)
+      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --append-system-prompt | --allow-domain | --allow-cidr)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
         case $1 in
              --model)                 model=$2 ;;
@@ -280,13 +286,14 @@ while [ $# -gt 0 ]; do
              --reasoning-effort)      reasoning_effort=$2 ;;
              --ollama-host)           ollama_host=$2 ;;
              --prompt | -p)           prompt=$2; have_prompt=1 ;;
+             --append-system-prompt)  append_system_prompt=$2; have_append_system_prompt=1 ;;
              --allow-domain)          allow_domains+=("$2") ;;
              --allow-cidr)            allow_cidrs+=("$2") ;;
         esac
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -398,6 +405,9 @@ if [ "$resume" = 1 ]; then
 fi
 if [ "$have_prompt" = 1 ]; then
   agent_args="$agent_args -p $(printf '%q' "$prompt")"
+fi
+if [ "$have_append_system_prompt" = 1 ]; then
+  agent_args="$agent_args --append-system-prompt $(printf '%q' "$append_system_prompt")"
 fi
 # A new session is given its ID up front (`qwen --session-id`), so it is known exactly.
 # A resumed one keeps the ID it already had, which the host cannot know when --resume was
