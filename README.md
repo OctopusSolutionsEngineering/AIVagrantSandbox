@@ -262,6 +262,7 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
 | `--expose-nuget` | flag | Let the agent reach `api.nuget.org` and its subdomains through the guest's proxy, so NuGet packages can be restored from nuget.org. It is not allowed otherwise |
 | `--expose-feedz` | flag | Let the agent reach `f.feedz.io` and its subdomains through the guest's proxy, so packages can be restored from Feedz.io feeds. It is not allowed otherwise |
+| `--expose-terraform` | flag | Let the agent reach `registry.terraform.io` and its subdomains through the guest's proxy, for the Terraform registry. It is not allowed otherwise |
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
 | `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
@@ -282,7 +283,7 @@ Code itself uses, so it keeps working out of the box:
 | `anthropic.com` | The Claude API (`api.`), login (`console.`), telemetry (`statsig.`) and MCP connectors configured on claude.ai (`mcp-proxy.`) — subdomains are included |
 | `platform.claude.com`, `claude.ai` | Login and account access |
 
-`--allow-domain`, `--expose-octopus`, `--expose-github`, `--expose-go`, `--expose-nuget` and `--expose-feedz` add to these:
+`--allow-domain`, `--expose-octopus`, `--expose-github`, `--expose-go`, `--expose-nuget`, `--expose-feedz` and `--expose-terraform` add to these:
 
 ```bash
 ./claude.sh --allow-domain github.com
@@ -329,6 +330,7 @@ reprovision:
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
 | `--expose-nuget` | flag | Let the agent reach `api.nuget.org` and its subdomains through the guest's proxy, so NuGet packages can be restored from nuget.org. It is not allowed otherwise |
 | `--expose-feedz` | flag | Let the agent reach `f.feedz.io` and its subdomains through the guest's proxy, so packages can be restored from Feedz.io feeds. It is not allowed otherwise |
+| `--expose-terraform` | flag | Let the agent reach `registry.terraform.io` and its subdomains through the guest's proxy, for the Terraform registry. It is not allowed otherwise |
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
 | `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
