@@ -29,6 +29,11 @@ $allowCidrs = @()
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.
 $prompt = $null
 
+# --append-system-prompt TEXT adds instructions to the end of qwen's system prompt for this
+# run (`qwen --append-system-prompt`), in an interactive session or a --prompt run alike.
+# $null means none was given; '' is a given, empty one. See qwen.sh.
+$appendSystemPrompt = $null
+
 # --resume [SESSION] resumes an earlier conversation (`qwen --resume`). With a session ID
 # it goes straight to that one; without, qwen shows its picker of the project's past
 # sessions, which needs an interactive session. The value is optional, so the next
@@ -289,7 +294,7 @@ while ($i -lt $args.Count) {
          $i += 2
          continue
      }
-     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--allow-domain' -or $arg -eq '--allow-cidr') {
+     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--append-system-prompt' -or $arg -eq '--allow-domain' -or $arg -eq '--allow-cidr') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
              exit 1
@@ -298,13 +303,14 @@ while ($i -lt $args.Count) {
          elseif ($arg -eq '--reasoning-effort') { $reasoningEffort = [string] $args[$i + 1] }
          elseif ($arg -eq '--context-window-size') { $contextWindowSize = [string] $args[$i + 1] }
          elseif ($arg -eq '--prompt' -or $arg -eq '-p') { $prompt = [string] $args[$i + 1] }
+         elseif ($arg -eq '--append-system-prompt') { $appendSystemPrompt = [string] $args[$i + 1] }
          elseif ($arg -eq '--allow-domain') { $allowDomains += [string] $args[$i + 1] }
          elseif ($arg -eq '--allow-cidr') { $allowCidrs += [string] $args[$i + 1] }
          else { $ollamaHost = [string] $args[$i + 1] }
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -440,6 +446,9 @@ if ($resume) {
 }
 if ($null -ne $prompt) {
     $agentArgs += ' -p ' + (ConvertTo-ShellQuoted $prompt)
+}
+if ($null -ne $appendSystemPrompt) {
+    $agentArgs += ' --append-system-prompt ' + (ConvertTo-ShellQuoted $appendSystemPrompt)
 }
 # A new session is given its ID up front (`qwen --session-id`); a resumed one keeps its
 # own, which is looked up when the run is over. See qwen.sh.
