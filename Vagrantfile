@@ -762,6 +762,10 @@ PROFILE
 
     install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 #{AGENT_HOME}/.m2
 
+    install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 #{AGENT_HOME}/go #{AGENT_HOME}/go/pkg #{AGENT_HOME}/go/pkg/mod
+    install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 700 #{AGENT_HOME}/.cache
+    install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 #{AGENT_HOME}/.cache/go-build
+
     install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 /etc/octopus #{AGENT_HOME}/.octopus
 
     for skel in /etc/skel/.[!.]*; do
@@ -799,6 +803,10 @@ PROFILE
     # ~/.dotnet is where the .NET CLI records its first-run state and installs global
     # tools, ~/.nuget/packages is NuGet's package folder, and ~/.local/share/NuGet
     # holds its HTTP and plugin caches: without them `dotnet restore` cannot run.
+    # ~/go is Go's GOPATH: its pkg/mod is the module cache, which is also where Go
+    # unpacks a newer toolchain that a go.mod's `go` or `toolchain` line asks for
+    # (GOTOOLCHAIN=auto), so without it `go` fails to fetch modules or the toolchain.
+    # ~/.cache/go-build is Go's build cache, without which `go build` cannot run.
     # ~/.octopus and /etc/octopus are the agent-owned directories created above for
     # Octopus tooling and its configuration.
     #
@@ -858,6 +866,8 @@ PROFILE
         "#{AGENT_HOME}/.dotnet",
         "#{AGENT_HOME}/.nuget",
         "#{AGENT_HOME}/.local/share/NuGet",
+        "#{AGENT_HOME}/go",
+        "#{AGENT_HOME}/.cache/go-build",
         "#{AGENT_HOME}/.octopus",
         "/etc/octopus"
       ]
