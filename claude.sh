@@ -206,6 +206,14 @@ while [ $# -gt 0 ]; do
       allow_domains+=(go.dev golang.org dl.google.com storage.googleapis.com)
       shift
       ;;
+    --expose-nuget)
+      allow_domains+=(api.nuget.org)
+      shift
+      ;;
+    --expose-feedz)
+      allow_domains+=(f.feedz.io)
+      shift
+      ;;
     --expose-octopus-license)
       expose_creds+=(octopus-license)
       shift
@@ -287,7 +295,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
