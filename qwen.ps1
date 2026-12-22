@@ -82,7 +82,8 @@ $exposeAzurite = $false
 # --expose-GROUP-creds forwards one group of the optional credentials the host pushed into
 # the guest at `vagrant up` to the agent, for this session only:
 #   --expose-octopus-creds      OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY
-#                               OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER
+#                               OCTOPUS_CLI_SERVER
+#   --expose-octopus-license    OCTOPUS_SERVER_BASE64_LICENSE
 #   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
 #   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
 #   --expose-git-service-creds  GIT_SERVICE_TOKEN
@@ -224,6 +225,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if ($arg -eq '--expose-octopus-license') {
+         $exposeCreds += 'octopus-license'
+         $i += 1
+         continue
+     }
      if ($credentialGroupFlags -contains $arg) {
          $exposeCreds += $arg.ToLowerInvariant() -replace '^--expose-', '' -replace '-creds$', ''
          $i += 1
@@ -310,7 +316,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }

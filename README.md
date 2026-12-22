@@ -116,7 +116,7 @@ into the guest as root-owned files under `/etc`, refreshed on every boot.
 | `OCTOPUS_URL` | no | `/etc/octopus_url.env` | with `--expose-octopus-creds` |
 | `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` | with `--expose-github-creds` |
 | `GH_TOKEN_PACKAGES` | no | `/etc/gh_token.env`, as `GH_TOKEN` | with `--expose-github-creds`, as `GH_TOKEN` |
-| `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` | with `--expose-octopus-creds` |
+| `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` | with `--expose-octopus-license` |
 | `GIT_SERVICE_TOKEN` | no | `/etc/git_service_token.env` | with `--expose-git-service-creds` |
 | `MAILTRAP_USERNAME` | no | `/etc/mailtrap_username.env` | with `--expose-mailtrap-creds` |
 | `MAILTRAP_PASSWORD` | no | `/etc/mailtrap_password.env` | with `--expose-mailtrap-creds` |
@@ -158,8 +158,8 @@ drop to that account. Only `claude-agent` forwards `ANTHROPIC_API_KEY`, since Qw
 no use for it, and it always does.
 
 The optional credentials are grouped by service, and neither launcher forwards a group
-unless the session asks for it: pass `--expose-octopus-creds`, `--expose-azure-creds`,
-`--expose-github-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
+unless the session asks for it: pass `--expose-octopus-creds`, `--expose-octopus-license`,
+`--expose-azure-creds`, `--expose-github-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
 `--expose-dockerhub-creds` to `claude.sh`/`claude.ps1`/`qwen.sh`/`qwen.ps1` (each can be
 combined with the others). A session given none of them starts with no optional
 credentials in its environment, even though the files are in the guest. The groups are
@@ -260,7 +260,8 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
-| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
 | `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
@@ -324,7 +325,8 @@ reprovision:
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
-| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
 | `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |

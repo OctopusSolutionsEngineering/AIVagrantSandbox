@@ -32,7 +32,8 @@ expose_azurite=0
 # --expose-GROUP-creds forwards one group of the optional credentials the host pushed into
 # the guest at `vagrant up` to the agent, for this session only:
 #   --expose-octopus-creds      OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY
-#                               OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER
+#                               OCTOPUS_CLI_SERVER
+#   --expose-octopus-license    OCTOPUS_SERVER_BASE64_LICENSE
 #   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
 #   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
 #   --expose-git-service-creds  GIT_SERVICE_TOKEN
@@ -205,6 +206,10 @@ while [ $# -gt 0 ]; do
       allow_domains+=(go.dev golang.org dl.google.com storage.googleapis.com)
       shift
       ;;
+    --expose-octopus-license)
+      expose_creds+=(octopus-license)
+      shift
+      ;;
     --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)
       group=${1#--expose-}
       expose_creds+=("${group%-creds}")
@@ -282,7 +287,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac

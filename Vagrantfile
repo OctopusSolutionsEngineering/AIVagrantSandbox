@@ -160,15 +160,17 @@ GHCR_FILTER = ['^ghcr[.]io$', '^pkg-containers[.]githubusercontent[.]com$'].free
 # Being in the guest is not the same as reaching the agent. The credentials are grouped
 # by the service they belong to, and a launcher forwards a group only for a session that
 # asked for it with --expose-creds GROUP, which the host scripts send for
-# --expose-GROUP-creds (--expose-octopus-creds and so on). A session that asks for none
-# gets none of them. ANTHROPIC_API_KEY is not in any group: claude-agent always needs it.
+# --expose-GROUP-creds (--expose-octopus-creds and so on), or --expose-octopus-license for
+# the octopus-license group. A session that asks for none gets none of them.
+# ANTHROPIC_API_KEY is not in any group: claude-agent always needs it.
 HOST_CREDENTIAL_GROUPS = {
-  "octopus"     => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER],
-  "azure"       => %w[AZURE_STORAGE_ACCOUNT_KEY],
-  "github"      => %w[GITHUB_PACKAGE_READ GH_TOKEN],
-  "git-service" => %w[GIT_SERVICE_TOKEN],
-  "mailtrap"    => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD],
-  "dockerhub"   => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME],
+  "octopus"         => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_CLI_SERVER],
+  "octopus-license" => %w[OCTOPUS_SERVER_BASE64_LICENSE],
+  "azure"           => %w[AZURE_STORAGE_ACCOUNT_KEY],
+  "github"          => %w[GITHUB_PACKAGE_READ GH_TOKEN],
+  "git-service"     => %w[GIT_SERVICE_TOKEN],
+  "mailtrap"        => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD],
+  "dockerhub"       => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME],
 }.transform_values(&:freeze).freeze
 
 OPTIONAL_HOST_CREDENTIALS = HOST_CREDENTIAL_GROUPS.values.flatten.freeze
