@@ -7,6 +7,7 @@ if (-not $env:VAGRANT_DOTFILE_PATH) { $env:VAGRANT_DOTFILE_PATH = Join-Path $HOM
 # passed, which is how the IDE calls this.
 $model = ''
 $reasoningEffort = ''
+$thinking = ''
 $contextWindowSize = ''
 $ollamaHost = ''
 $enableExternalAccess = $false
@@ -315,13 +316,14 @@ while ($i -lt $args.Count) {
          $i += 2
          continue
      }
-     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--append-system-prompt' -or $arg -eq '--allow-domain' -or $arg -eq '--allow-cidr') {
+     if ($arg -eq '--model' -or $arg -eq '--reasoning-effort' -or $arg -eq '--thinking' -or $arg -eq '--ollama-host' -or $arg -eq '--context-window-size' -or $arg -eq '--prompt' -or $arg -eq '-p' -or $arg -eq '--append-system-prompt' -or $arg -eq '--allow-domain' -or $arg -eq '--allow-cidr') {
          if ($i + 1 -ge $args.Count) {
              [Console]::Error.WriteLine("qwen.ps1: $arg needs a value")
              exit 1
          }
          if ($arg -eq '--model') { $model = [string] $args[$i + 1] }
          elseif ($arg -eq '--reasoning-effort') { $reasoningEffort = [string] $args[$i + 1] }
+         elseif ($arg -eq '--thinking') { $thinking = [string] $args[$i + 1] }
          elseif ($arg -eq '--context-window-size') { $contextWindowSize = [string] $args[$i + 1] }
          elseif ($arg -eq '--prompt' -or $arg -eq '-p') { $prompt = [string] $args[$i + 1] }
          elseif ($arg -eq '--append-system-prompt') { $appendSystemPrompt = [string] $args[$i + 1] }
@@ -331,7 +333,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --thinking VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -361,6 +363,14 @@ if ($reasoningEffort -ne '') {
     $validEfforts = @('none', 'low', 'medium', 'high', 'max')
     if ($validEfforts -notcontains $reasoningEffort) {
         [Console]::Error.WriteLine("qwen.ps1: --reasoning-effort must be one of: none, low, medium, high, max")
+        exit 1
+    }
+}
+
+# Validate thinking (the default reasoning effort written to capabilities.reasoning).
+if ($thinking -ne '') {
+    if (@('low', 'medium', 'high', 'xhigh') -notcontains $thinking) {
+        [Console]::Error.WriteLine("qwen.ps1: --thinking must be one of: low, medium, high, xhigh")
         exit 1
     }
 }
@@ -502,19 +512,19 @@ elseif ($captureOutput) {
 # install from replacing it. When the flag is set it is cleared just for the install and
 # put back whether or not the install worked; failing to put it back is an error, since
 # the agent could then replace the file. When it is not set, nothing changes. See qwen.sh.
-if ($model -ne '' -or $reasoningEffort -ne '' -or $contextWindowSize -ne '' -or $ollamaHost -ne '') {
+if ($model -ne '' -or $reasoningEffort -ne '' -or $thinking -ne '' -or $contextWindowSize -ne '' -or $ollamaHost -ne '') {
      $baseUrl =
         if ($ollamaHost -eq '' -or $ollamaHost -match '://') { $ollamaHost }
         else { "http://${ollamaHost}:11434/v1" }
 
      $settings = '/home/claude/.qwen/settings.json'
-      # Single-quoted so that PowerShell leaves jq's $c, $m, $r, and $u alone.
-      $filter = '(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end)'
+      # Single-quoted so that PowerShell leaves jq's $c, $m, $r, $t, and $u alone.
+      $filter = '(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end) | (if $t == "" then . else .modelProviders.openai[0].capabilities.reasoning |= ((. // {}) | .profile //= "openai-effort" | .efforts //= ["low", "medium", "high", "xhigh"] | .defaultEffort = $t) end)'
 
     # jq's --argjson needs valid JSON; null is what the filter treats as "not given".
     $contextWindowJson = if ($contextWindowSize -ne '') { $contextWindowSize } else { 'null' }
     Write-Host "Updating $settings in the guest ..."
-    vagrant ssh -c "sudo -u claude jq --argjson c '$contextWindowJson' --arg m '$model' --arg r '$reasoningEffort' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=`$?; sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ `$s = 0 ]; }; else sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; fi && rm -f /home/vagrant/qwen-settings.json"
+    vagrant ssh -c "sudo -u claude jq --argjson c '$contextWindowJson' --arg m '$model' --arg r '$reasoningEffort' --arg t '$thinking' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=`$?; sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ `$s = 0 ]; }; else sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; fi && rm -f /home/vagrant/qwen-settings.json"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

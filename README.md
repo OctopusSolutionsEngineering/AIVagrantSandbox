@@ -312,6 +312,7 @@ reprovision:
 | --- | --- | --- |
 | `--model NAME` | string | Override the model name (e.g. `gpt-oss:20b`) |
 | `--reasoning-effort VALUE` | enum | Set reasoning effort: `none`, `low`, `medium`, `high`, or `max` |
+| `--thinking VALUE` | enum | Set `capabilities.reasoning.defaultEffort` in settings.json to `low`, `medium`, `high`, or `xhigh`, creating the whole `capabilities.reasoning` object if it does not exist |
 | `--context-window-size INTEGER` | integer | Override the context window size |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
 | `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`qwen --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |

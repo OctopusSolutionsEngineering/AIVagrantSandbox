@@ -8,6 +8,7 @@ export VAGRANT_DOTFILE_PATH="${VAGRANT_DOTFILE_PATH:-$HOME/.vagrant-dots/aivagra
 model=
 context_window_size=
 reasoning_effort=
+thinking=
 ollama_host=
 enable_external_access=0
 
@@ -295,12 +296,13 @@ while [ $# -gt 0 ]; do
          add_forward_ports "$1" "$2"
          shift 2
           ;;
-      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --append-system-prompt | --allow-domain | --allow-cidr)
+      --context-window-size | --model | --ollama-host | --reasoning-effort | --thinking | --prompt | -p | --append-system-prompt | --allow-domain | --allow-cidr)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
         case $1 in
              --model)                 model=$2 ;;
              --context-window-size)         context_window_size=$2 ;;
              --reasoning-effort)      reasoning_effort=$2 ;;
+             --thinking)              thinking=$2 ;;
              --ollama-host)           ollama_host=$2 ;;
              --prompt | -p)           prompt=$2; have_prompt=1 ;;
              --append-system-prompt)  append_system_prompt=$2; have_append_system_prompt=1 ;;
@@ -310,7 +312,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --thinking VALUE, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -341,6 +343,14 @@ if [ -n "$reasoning_effort" ]; then
   case "$reasoning_effort" in
        none | low | medium | high | max) ;;
           *) echo "qwen.sh: --reasoning-effort must be one of: none, low, medium, high, max"; exit 1 ;;
+  esac
+fi
+
+# Validate thinking (the default reasoning effort written to capabilities.reasoning).
+if [ -n "$thinking" ]; then
+  case "$thinking" in
+       low | medium | high | xhigh) ;;
+          *) echo "qwen.sh: --thinking must be one of: low, medium, high, xhigh"; exit 1 ;;
   esac
 fi
 
@@ -459,7 +469,7 @@ fi
 # install from replacing it. When the flag is set it is cleared just for the install and
 # put back whether or not the install worked; failing to put it back is an error, since
 # the agent could then replace the file. When it is not set, nothing changes.
-if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" ] || [ -n "$ollama_host" ]; then
+if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" ] || [ -n "$thinking" ] || [ -n "$ollama_host" ]; then
   case $ollama_host in
      ''|*://*) base_url=$ollama_host ;;
      *)        base_url="http://$ollama_host:11434/v1" ;;
@@ -468,10 +478,10 @@ if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" 
   settings=/home/claude/.qwen/settings.json
   # jq's --argjson needs valid JSON; null is what the filter treats as "not given".
   context_window_json=${context_window_size:-null}
-  filter='(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end)'
+  filter='(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end) | (if $t == "" then . else .modelProviders.openai[0].capabilities.reasoning |= ((. // {}) | .profile //= "openai-effort" | .efforts //= ["low", "medium", "high", "xhigh"] | .defaultEffort = $t) end)'
 
   echo "Updating $settings in the guest ..."
-  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_json' --arg m '$model' --arg r '$reasoning_effort' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
+  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_json' --arg m '$model' --arg r '$reasoning_effort' --arg t '$thinking' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
      && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then \
           sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=\$?; \
             sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ \$s = 0 ]; }; \
