@@ -47,5 +47,8 @@
   },
   "mcp": {
     "excluded": []
+  },
+  "memory": {
+    "enableAutoMemoryRecall": true
   }
 }
