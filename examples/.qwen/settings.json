@@ -21,6 +21,13 @@
         "envKey": "OLLAMA_DUMMY_KEY",
         "generationConfig": {
           "contextWindowSize": 256000
+        },
+        "capabilities": {
+          "reasoning": {
+            "profile": "openai-effort",
+            "efforts": ["low", "medium", "high", "xhigh"],
+            "defaultEffort": "medium"
+          }
         }
       }
     ]
