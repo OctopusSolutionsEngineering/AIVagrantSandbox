@@ -173,6 +173,19 @@ HOST_CREDENTIAL_GROUPS = {
 
 OPTIONAL_HOST_CREDENTIALS = HOST_CREDENTIAL_GROUPS.values.flatten.freeze
 
+# Credentials whose host variable is named differently from the one the guest and the
+# agent see. GH_TOKEN is what `gh` reads, but on the host it is commonly a broad token
+# for the user's own `gh`, which verify_gh_token_scopes would refuse; the read:packages
+# token meant for the agent is read from GH_TOKEN_PACKAGES instead. Names absent from
+# this map are read from the host under their own name.
+HOST_CREDENTIAL_SOURCES = {
+  "GH_TOKEN" => "GH_TOKEN_PACKAGES",
+}.freeze
+
+def host_credential_source(name)
+  HOST_CREDENTIAL_SOURCES.fetch(name, name)
+end
+
 # One place to derive the file name from the variable name, so that the provisioner
 # writing the file, the launcher sourcing it, and the sandbox rule denying reads of it
 # cannot drift apart about where it lives.
@@ -200,29 +213,29 @@ def verify_gh_token_scopes(token)
     http.request(request)
   end
 rescue StandardError => e
-  raise "AIVagrantSandbox: could not reach api.github.com to check GH_TOKEN's scopes " \
-        "(#{e.class}: #{e.message}). Unset GH_TOKEN to bring the box up without it."
+  raise "AIVagrantSandbox: could not reach api.github.com to check GH_TOKEN_PACKAGES's scopes " \
+        "(#{e.class}: #{e.message}). Unset GH_TOKEN_PACKAGES to bring the box up without it."
 else
   unless response.is_a?(Net::HTTPSuccess)
-    raise "AIVagrantSandbox: GitHub rejected GH_TOKEN (HTTP #{response.code}), so its scopes " \
+    raise "AIVagrantSandbox: GitHub rejected GH_TOKEN_PACKAGES (HTTP #{response.code}), so its scopes " \
           "cannot be checked. Replace it, or unset it to bring the box up without it."
   end
 
   header = response["x-oauth-scopes"]
   if header.nil?
-    raise "AIVagrantSandbox: GitHub reported no scopes for GH_TOKEN, so it is not a classic " \
+    raise "AIVagrantSandbox: GitHub reported no scopes for GH_TOKEN_PACKAGES, so it is not a classic " \
           "personal access token and cannot be confirmed to be limited to " \
           "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}. Use a classic PAT with only that scope, or " \
-          "unset GH_TOKEN."
+          "unset GH_TOKEN_PACKAGES."
   end
 
   scopes = header.split(",").map(&:strip).reject(&:empty?).sort
   return if scopes == GH_TOKEN_ALLOWED_SCOPES.sort
 
-  raise "AIVagrantSandbox: GH_TOKEN has the scopes [#{scopes.join(', ')}], but only " \
+  raise "AIVagrantSandbox: GH_TOKEN_PACKAGES has the scopes [#{scopes.join(', ')}], but only " \
         "[#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}] is allowed, since the agent can use " \
         "everything the token grants. Create a classic PAT with only " \
-        "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}, or unset GH_TOKEN."
+        "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}, or unset GH_TOKEN_PACKAGES."
 end
 
 # Every agent is started the same way — check --dir, collect whichever credentials the
@@ -521,9 +534,11 @@ Vagrant.configure("2") do |config|
   # value is read once, here, so the script generated below is built from one snapshot of
   # the host environment instead of consulting it again further down.
   optional_credentials = OPTIONAL_HOST_CREDENTIALS.map do |name|
-    value = ENV[name]
+    source = host_credential_source(name)
+    value = ENV[source]
     if value.nil? || value.empty?
-      warn "#{name} is not set on the host, so the guest will not receive it. " \
+      received = source == name ? "it" : name
+      warn "#{source} is not set on the host, so the guest will not receive #{received}. " \
            "Export it before running vagrant up if the agent needs it."
       nil
     else
@@ -572,7 +587,7 @@ Vagrant.configure("2") do |config|
     (OPTIONAL_HOST_CREDENTIALS - optional_credentials.map(&:first)).map do |name|
       file = credential_env_file(name)
       "    if [ -e #{file} ]; then\n" \
-      "      echo \"#{name} is unset on the host, but #{file} from an earlier provision " \
+      "      echo \"#{host_credential_source(name)} is unset on the host, but #{file} from an earlier provision " \
       "is still in place and will still be used; delete it in the guest to revoke it.\" >&2\n" \
       "    fi\n"
     end.join

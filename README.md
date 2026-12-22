@@ -115,7 +115,7 @@ into the guest as root-owned files under `/etc`, refreshed on every boot.
 | `OCTOPUS_APIKEY` | no | `/etc/octopus_apikey.env` | with `--expose-octopus-creds` |
 | `OCTOPUS_URL` | no | `/etc/octopus_url.env` | with `--expose-octopus-creds` |
 | `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` | with `--expose-github-creds` |
-| `GH_TOKEN` | no | `/etc/gh_token.env` | with `--expose-github-creds` |
+| `GH_TOKEN_PACKAGES` | no | `/etc/gh_token.env`, as `GH_TOKEN` | with `--expose-github-creds`, as `GH_TOKEN` |
 | `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` | with `--expose-octopus-creds` |
 | `GIT_SERVICE_TOKEN` | no | `/etc/git_service_token.env` | with `--expose-git-service-creds` |
 | `MAILTRAP_USERNAME` | no | `/etc/mailtrap_username.env` | with `--expose-mailtrap-creds` |
@@ -131,7 +131,7 @@ export OCTOPUS_API_KEY='your-key-here'
 export OCTOPUS_APIKEY='your-key-here'
 export OCTOPUS_URL='https://your-instance.octopus.app'
 export GITHUB_PACKAGE_READ='your-token-here'
-export GH_TOKEN='your-token-here'
+export GH_TOKEN_PACKAGES='your-token-here'
 export OCTOPUS_SERVER_BASE64_LICENSE='your-base64-license-here'
 export GIT_SERVICE_TOKEN='your-token-here'
 export MAILTRAP_USERNAME='your-username-here'
@@ -141,6 +141,10 @@ export DOCKER_HUB_USERNAME='your-username-here'
 export OCTOPUS_CLI_SERVER='https://your-instance.octopus.app'
 vagrant up
 ```
+
+`GH_TOKEN_PACKAGES` is the one variable whose name changes on the way in: the guest and
+the agent see it as `GH_TOKEN`, which is what `gh` reads. The host's own `GH_TOKEN`, often a
+broader token for the host's `gh`, is not read.
 
 The optional ones are reported and skipped if unset, so the box still comes up without
 them. A key that was provisioned earlier is left in place rather than deleted when it is
@@ -169,14 +173,15 @@ it. The optional credentials carry no such rule and are readable by commands the
 runs — which is what makes them usable from `az` or `octo`, and what to weigh before
 adding a key here.
 
-`GH_TOKEN` is checked against GitHub before it is sent to the guest, because `gh` picks it
-up from the agent's environment and so the agent can do anything the token allows. It
+`GH_TOKEN_PACKAGES` is checked against GitHub before it is sent to the guest, because `gh`
+picks it up from the agent's environment as `GH_TOKEN`, and so the agent can do anything
+the token allows. It
 must be a classic personal access token with the `read:packages` scope and nothing else
 (GitHub's `X-OAuth-Scopes` header must read exactly `read:packages`). `vagrant up`,
 `reload`, `provision` and `resume` refuse to continue if the token has any other scope, is
 rejected, is a fine-grained or app token whose scopes GitHub does not report that way, or
-cannot be checked because api.github.com is unreachable. Unset `GH_TOKEN` to bring the box
-up without it.
+cannot be checked because api.github.com is unreachable. Unset `GH_TOKEN_PACKAGES` to bring
+the box up without it.
 
 `GIT_SERVICE_TOKEN` is the token for a mock Git service, which uses it to add new users
 to the service. The mock service is quite limited in scope: it is a stand-in for testing,
