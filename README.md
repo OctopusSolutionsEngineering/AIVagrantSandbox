@@ -265,6 +265,7 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
 | `--expose-nuget` | flag | Let the agent reach `api.nuget.org` and its subdomains through the guest's proxy, so NuGet packages can be restored from nuget.org. It is not allowed otherwise |
+| `--expose-maven` | flag | Let the agent reach `repo.maven.apache.org` and `repo1.maven.org` and their subdomains through the guest's proxy, so Maven artifacts can be resolved from Maven Central. They are not allowed otherwise |
 | `--expose-feedz` | flag | Let the agent reach `f.feedz.io` and its subdomains through the guest's proxy, so packages can be restored from Feedz.io feeds. It is not allowed otherwise |
 | `--expose-terraform` | flag | Let the agent reach `registry.terraform.io` and its subdomains through the guest's proxy, for the Terraform registry. It is not allowed otherwise |
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
@@ -288,7 +289,7 @@ Code itself uses, so it keeps working out of the box:
 | `anthropic.com` | The Claude API (`api.`), login (`console.`), telemetry (`statsig.`) and MCP connectors configured on claude.ai (`mcp-proxy.`) — subdomains are included |
 | `platform.claude.com`, `claude.ai` | Login and account access |
 
-`--allow-domain`, `--expose-octopus`, `--expose-github`, `--expose-go`, `--expose-nuget`, `--expose-feedz` and `--expose-terraform` add to these:
+`--allow-domain`, `--expose-octopus`, `--expose-github`, `--expose-go`, `--expose-nuget`, `--expose-maven`, `--expose-feedz` and `--expose-terraform` add to these:
 
 ```bash
 ./claude.sh --allow-domain github.com
@@ -335,6 +336,7 @@ reprovision:
 | `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
 | `--expose-nuget` | flag | Let the agent reach `api.nuget.org` and its subdomains through the guest's proxy, so NuGet packages can be restored from nuget.org. It is not allowed otherwise |
+| `--expose-maven` | flag | Let the agent reach `repo.maven.apache.org` and `repo1.maven.org` and their subdomains through the guest's proxy, so Maven artifacts can be resolved from Maven Central. They are not allowed otherwise |
 | `--expose-feedz` | flag | Let the agent reach `f.feedz.io` and its subdomains through the guest's proxy, so packages can be restored from Feedz.io feeds. It is not allowed otherwise |
 | `--expose-terraform` | flag | Let the agent reach `registry.terraform.io` and its subdomains through the guest's proxy, for the Terraform registry. It is not allowed otherwise |
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
