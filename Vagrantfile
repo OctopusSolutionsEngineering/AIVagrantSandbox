@@ -163,40 +163,49 @@ GHCR_FILTER = ['^ghcr[.]io$', '^pkg-containers[.]githubusercontent[.]com$'].free
 # --expose-GROUP-creds (--expose-octopus-creds and so on), or --expose-octopus-license for
 # the octopus-license group. A session that asks for none gets none of them.
 # ANTHROPIC_API_KEY is not in any group: claude-agent always needs it.
+#
+# The "github" and "github-package" groups both end up as GH_TOKEN in the agent's
+# environment, but they are different credentials and are mutually exclusive (the
+# launchers refuse a session that asks for both):
+#  - "github" (--expose-github-creds) is the host's own GH_TOKEN, passed through as it is,
+#    for an agent that needs to use `gh` or the GitHub API.
+#  - "github-package" (--expose-github-package-creds) is for an agent that only needs to
+#    download packages from GHCR or another GitHub package feed. Its GH_TOKEN is read from
+#    GH_TOKEN_PACKAGES, not GH_TOKEN, and verify_gh_token_scopes insists it is a classic PAT
+#    with read:packages alone. It is kept in its own file so the two never overwrite each other.
+#
+# Each entry is a Struct: `name` is the variable the guest and the agent see, `source` the
+# variable read from the host, and `file` where the guest keeps it. The file name is derived
+# in one place so that the provisioner writing the file, the launcher sourcing it, and the
+# sandbox rule denying reads of it (the /etc/*.env glob) cannot drift apart.
+HostCredential = Struct.new(:name, :source, :file)
+
+def host_credential(name, source: name, file: "/etc/#{name.downcase}.env")
+  HostCredential.new(name, source, file).freeze
+end
+
 HOST_CREDENTIAL_GROUPS = {
-  "octopus"         => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_CLI_SERVER],
-  "octopus-license" => %w[OCTOPUS_SERVER_BASE64_LICENSE],
-  "azure"           => %w[AZURE_STORAGE_ACCOUNT_KEY],
-  "github"          => %w[GITHUB_PACKAGE_READ GH_TOKEN],
-  "git-service"     => %w[GIT_SERVICE_TOKEN],
-  "mailtrap"        => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD],
-  "dockerhub"       => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME],
+  "octopus"         => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_CLI_SERVER].map { |n| host_credential(n) },
+  "octopus-license" => %w[OCTOPUS_SERVER_BASE64_LICENSE].map { |n| host_credential(n) },
+  "azure"           => %w[AZURE_STORAGE_ACCOUNT_KEY].map { |n| host_credential(n) },
+  "github"          => [host_credential("GH_TOKEN")],
+  "github-package"  => [
+    host_credential("GITHUB_PACKAGE_READ"),
+    host_credential("GH_TOKEN", source: "GH_TOKEN_PACKAGES", file: "/etc/gh_token_packages.env"),
+  ],
+  "git-service"     => %w[GIT_SERVICE_TOKEN].map { |n| host_credential(n) },
+  "mailtrap"        => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD].map { |n| host_credential(n) },
+  "dockerhub"       => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME].map { |n| host_credential(n) },
 }.transform_values(&:freeze).freeze
+
+# Groups that may not be requested together, because they supply the same variable.
+EXCLUSIVE_CREDENTIAL_GROUPS = %w[github github-package].freeze
 
 OPTIONAL_HOST_CREDENTIALS = HOST_CREDENTIAL_GROUPS.values.flatten.freeze
 
-# Credentials whose host variable is named differently from the one the guest and the
-# agent see. GH_TOKEN is what `gh` reads, but on the host it is commonly a broad token
-# for the user's own `gh`, which verify_gh_token_scopes would refuse; the read:packages
-# token meant for the agent is read from GH_TOKEN_PACKAGES instead. Names absent from
-# this map are read from the host under their own name.
-HOST_CREDENTIAL_SOURCES = {
-  "GH_TOKEN" => "GH_TOKEN_PACKAGES",
-}.freeze
-
-def host_credential_source(name)
-  HOST_CREDENTIAL_SOURCES.fetch(name, name)
-end
-
-# One place to derive the file name from the variable name, so that the provisioner
-# writing the file, the launcher sourcing it, and the sandbox rule denying reads of it
-# cannot drift apart about where it lives.
-def credential_env_file(name)
-  "/etc/#{name.downcase}.env"
-end
-
-# GH_TOKEN reaches the agent's environment, where `gh` picks it up on its own, so whatever
-# the token can do the agent can do. It is meant only for pulling from ghcr.io, and the
+# The github-package group's GH_TOKEN reaches the agent's environment, where `gh` picks it
+# up on its own, so whatever the token can do the agent can do. It is meant only for pulling
+# from ghcr.io and other package feeds, and the
 # narrowest GitHub token that allows that is a classic PAT with the read:packages scope
 # alone. GitHub reports a classic token's scopes in the X-OAuth-Scopes response header, so
 # the token is checked against GitHub before it is pushed into the guest. Anything that
@@ -322,6 +331,7 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
     rel=
     known_groups=" #{groups.join(" ")} "
     exposed_groups=()
+    exclusive_groups=" #{EXCLUSIVE_CREDENTIAL_GROUPS.join(" ")} "
 
     while [ "$#" -gt 0 ]; do
       case $1 in
@@ -349,6 +359,16 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
           if [[ $known_groups != *" $2 "* ]]; then
             echo "#{name}: unknown credential group '$2' (known:$known_groups)" >&2
             exit 2
+          fi
+          # Mutually exclusive groups supply the same variable, so asking for more than one
+          # of them is refused rather than left to whichever is read last.
+          if [[ $exclusive_groups == *" $2 "* ]]; then
+            for other in ${exposed_groups[@]+"${exposed_groups[@]}"}; do
+              if [[ $other != "$2" && $exclusive_groups == *" $other "* ]]; then
+                echo "#{name}: credential groups '$other' and '$2' are mutually exclusive" >&2
+                exit 2
+              fi
+            done
           fi
           exposed_groups+=("$2")
           shift 2
@@ -535,23 +555,24 @@ Vagrant.configure("2") do |config|
   # Reported rather than raised, for the reason given at OPTIONAL_HOST_CREDENTIALS. Each
   # value is read once, here, so the script generated below is built from one snapshot of
   # the host environment instead of consulting it again further down.
-  optional_credentials = OPTIONAL_HOST_CREDENTIALS.map do |name|
-    source = host_credential_source(name)
-    value = ENV[source]
+  optional_credentials = OPTIONAL_HOST_CREDENTIALS.map do |cred|
+    value = ENV[cred.source]
     if value.nil? || value.empty?
-      received = source == name ? "it" : name
-      warn "#{source} is not set on the host, so the guest will not receive #{received}. " \
+      received = cred.source == cred.name ? "it" : cred.name
+      warn "#{cred.source} is not set on the host, so the guest will not receive #{received}. " \
            "Export it before running vagrant up if the agent needs it."
       nil
     else
-      [name, value]
+      [cred, value]
     end
   end.compact
 
   # Checked only by the commands that push credentials into the guest, for the same reason
   # as the HOST_CODE_DIR check above: halt, destroy and status must keep working, and have
   # no reason to call GitHub.
-  gh_token = optional_credentials.to_h["GH_TOKEN"]
+  # Only the package token is checked: it is the one meant to be limited to read:packages.
+  # The "github" group's GH_TOKEN is the user's own, deliberately broad.
+  gh_token = optional_credentials.find { |cred, _| cred.source == "GH_TOKEN_PACKAGES" }&.last
   if gh_token && %w[up reload provision resume].include?(ARGV.first)
     verify_gh_token_scopes(gh_token)
   end
@@ -560,7 +581,7 @@ Vagrant.configure("2") do |config|
   # cannot arrive in the guest as shell syntax instead of as the key. ANTHROPIC_API_KEY
   # gets the same treatment, in its own file.
   write_credentials = [["ANTHROPIC_API_KEY", anthropic_api_key, "/etc/anthropic_api_key.env"]]
-    .concat(optional_credentials.map { |name, value| [name, value, credential_env_file(name)] })
+    .concat(optional_credentials.map { |cred, value| [cred.name, value, cred.file] })
     .map do |name, value, file|
       line = "export #{name}=#{Shellwords.escape(value)}"
       "install -o root -g root -m 600 /dev/null #{file}\n" \
@@ -586,17 +607,17 @@ Vagrant.configure("2") do |config|
   # than keeping it. It does say so, though — a guest still running on a credential the
   # host no longer has is worth hearing about.
   report_stale_credentials =
-    (OPTIONAL_HOST_CREDENTIALS - optional_credentials.map(&:first)).map do |name|
-      file = credential_env_file(name)
+    (OPTIONAL_HOST_CREDENTIALS - optional_credentials.map(&:first)).map do |cred|
+      file = cred.file
       "    if [ -e #{file} ]; then\n" \
-      "      echo \"#{host_credential_source(name)} is unset on the host, but #{file} from an earlier provision " \
+      "      echo \"#{cred.source} is unset on the host, but #{file} from an earlier provision " \
       "is still in place and will still be used; delete it in the guest to revoke it.\" >&2\n" \
       "    fi\n"
     end.join
 
   optional_credential_triples =
     HOST_CREDENTIAL_GROUPS.flat_map do |group, names|
-      names.map { |name| [group, name, credential_env_file(name)] }
+      names.map { |cred| [group, cred.name, cred.file] }
     end
 
   # ANTHROPIC_API_KEY is deliberately absent from qwen-agent's set: Qwen has no use for

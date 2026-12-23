@@ -114,8 +114,9 @@ into the guest as root-owned files under `/etc`, refreshed on every boot.
 | `OCTOPUS_API_KEY` | no | `/etc/octopus_api_key.env` | with `--expose-octopus-creds` |
 | `OCTOPUS_APIKEY` | no | `/etc/octopus_apikey.env` | with `--expose-octopus-creds` |
 | `OCTOPUS_URL` | no | `/etc/octopus_url.env` | with `--expose-octopus-creds` |
-| `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` | with `--expose-github-creds` |
-| `GH_TOKEN_PACKAGES` | no | `/etc/gh_token.env`, as `GH_TOKEN` | with `--expose-github-creds`, as `GH_TOKEN` |
+| `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` | with `--expose-github-package-creds` |
+| `GH_TOKEN_PACKAGES` | no | `/etc/gh_token_packages.env`, as `GH_TOKEN` | with `--expose-github-package-creds`, as `GH_TOKEN` |
+| `GH_TOKEN` | no | `/etc/gh_token.env` | with `--expose-github-creds` |
 | `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` | with `--expose-octopus-license` |
 | `GIT_SERVICE_TOKEN` | no | `/etc/git_service_token.env` | with `--expose-git-service-creds` |
 | `MAILTRAP_USERNAME` | no | `/etc/mailtrap_username.env` | with `--expose-mailtrap-creds` |
@@ -142,9 +143,10 @@ export OCTOPUS_CLI_SERVER='https://your-instance.octopus.app'
 vagrant up
 ```
 
-`GH_TOKEN_PACKAGES` is the one variable whose name changes on the way in: the guest and
-the agent see it as `GH_TOKEN`, which is what `gh` reads. The host's own `GH_TOKEN`, often a
-broader token for the host's `gh`, is not read.
+`GH_TOKEN_PACKAGES` is the one variable whose name changes on the way in: with
+`--expose-github-package-creds` the agent sees it as `GH_TOKEN`, which is what `gh` reads. The
+host's own `GH_TOKEN`, often a broader token for the host's `gh`, is only forwarded (unchecked)
+by `--expose-github-creds`, which cannot be combined with `--expose-github-package-creds`.
 
 The optional ones are reported and skipped if unset, so the box still comes up without
 them. A key that was provisioned earlier is left in place rather than deleted when it is
@@ -159,7 +161,7 @@ no use for it, and it always does.
 
 The optional credentials are grouped by service, and neither launcher forwards a group
 unless the session asks for it: pass `--expose-octopus-creds`, `--expose-octopus-license`,
-`--expose-azure-creds`, `--expose-github-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
+`--expose-azure-creds`, `--expose-github-creds`, `--expose-github-package-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
 `--expose-dockerhub-creds` to `claude.sh`/`claude.ps1`/`qwen.sh`/`qwen.ps1` (each can be
 combined with the others). A session given none of them starts with no optional
 credentials in its environment, even though the files are in the guest. The groups are
@@ -172,6 +174,8 @@ reach an Octopus Cloud instance.
 it. The optional credentials carry no such rule and are readable by commands the agent
 runs — which is what makes them usable from `az` or `octo`, and what to weigh before
 adding a key here.
+
+`--expose-github-creds` and `--expose-github-package-creds` both put a `GH_TOKEN` in the agent's environment and cannot be combined. The first forwards the host's own `GH_TOKEN` as it is; the second is the narrow case where the guest only pulls packages.
 
 `GH_TOKEN_PACKAGES` is checked against GitHub before it is sent to the guest, because `gh`
 picks it up from the agent's environment as `GH_TOKEN`, and so the agent can do anything
@@ -266,7 +270,8 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
 | `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
-| `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
+| `--expose-github-creds` | flag | Forward the host's `GH_TOKEN` into the agent's environment, unchecked, for `gh` and the GitHub API. It is not forwarded otherwise. Mutually exclusive with `--expose-github-package-creds` |
+| `--expose-github-package-creds` | flag | For an agent that only needs to download packages from GHCR or other GitHub package feeds. Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` (read from `GH_TOKEN_PACKAGES`, which must be a `read:packages`-only classic PAT) into the agent's environment. Mutually exclusive with `--expose-github-creds` |
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
 | `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
 | `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
@@ -335,7 +340,8 @@ reprovision:
 | `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
 | `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
-| `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
+| `--expose-github-creds` | flag | Forward the host's `GH_TOKEN` into the agent's environment, unchecked, for `gh` and the GitHub API. It is not forwarded otherwise. Mutually exclusive with `--expose-github-package-creds` |
+| `--expose-github-package-creds` | flag | For an agent that only needs to download packages from GHCR or other GitHub package feeds. Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` (read from `GH_TOKEN_PACKAGES`, which must be a `read:packages`-only classic PAT) into the agent's environment. Mutually exclusive with `--expose-github-creds` |
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
 | `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
 | `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
@@ -552,7 +558,7 @@ Why this lets pushes through:
 - GHCR accepts pushes from any token with the `write:packages` scope. MCR's guarantee came from
   MCR refusing pushes; GHCR gives no such guarantee.
 - The proxy only sees which host each HTTPS connection is for. It can't tell a pull from a push.
-- `GH_TOKEN` is checked to be `read:packages` only (see
+- `GH_TOKEN_PACKAGES` is checked to be `read:packages` only (see
   [Host environment variables](#host-environment-variables)), so it can't push. But the agent
   can `docker login ghcr.io` with any other token it comes across, and push to that account.
   That includes an attacker's own token supplied in a prompt, which would let data be sent out
@@ -565,7 +571,7 @@ Use it only for sessions where that risk is acceptable. For public images, pulli
 
 Things to be aware of:
 
-- To pull private images, log in inside the session with
+- To pull private images, pass `--expose-github-package-creds` and log in inside the session with
   `printf '%s' "$GH_TOKEN" | docker login ghcr.io -u USER --password-stdin`.
 - As with MCR, this covers `dockerd` only, not kind's containerd; use `kind load docker-image`
   for kind.

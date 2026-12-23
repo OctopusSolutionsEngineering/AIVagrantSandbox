@@ -35,13 +35,15 @@ $exposeAzurite = $false
 #                               OCTOPUS_CLI_SERVER
 #   --expose-octopus-license    OCTOPUS_SERVER_BASE64_LICENSE
 #   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
-#   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
+#   --expose-github-creds       GH_TOKEN (the host GH_TOKEN)
+#   --expose-github-package-creds GITHUB_PACKAGE_READ GH_TOKEN (from GH_TOKEN_PACKAGES, read:packages only)
+#                               the two github groups are mutually exclusive
 #   --expose-git-service-creds  GIT_SERVICE_TOKEN
 #   --expose-mailtrap-creds     MAILTRAP_USERNAME MAILTRAP_PASSWORD
 #   --expose-dockerhub-creds    DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME
 # None of them reach the agent otherwise. ANTHROPIC_API_KEY is not affected. See
 # HOST_CREDENTIAL_GROUPS in the Vagrantfile.
-$credentialGroupFlags = @('--expose-octopus-creds', '--expose-azure-creds', '--expose-github-creds',
+$credentialGroupFlags = @('--expose-octopus-creds', '--expose-azure-creds', '--expose-github-creds', '--expose-github-package-creds',
     '--expose-git-service-creds', '--expose-mailtrap-creds', '--expose-dockerhub-creds')
 $exposeCreds = @()
 
@@ -307,7 +309,7 @@ while ($i -lt $args.Count) {
         $i += 2
     }
     else {
-        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
+        [Console]::Error.WriteLine("claude.ps1: unknown argument: $arg (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)")
         exit 1
     }
 }
@@ -467,6 +469,10 @@ if ($allowDomains.Count -gt 0) {
     foreach ($domain in $allowDomains) {
         $sessionArgs += ' --allow-domain ' + (ConvertTo-ShellQuoted $domain)
     }
+}
+if (($exposeCreds -contains 'github') -and ($exposeCreds -contains 'github-package')) {
+    [Console]::Error.WriteLine("claude.ps1: --expose-github-creds and --expose-github-package-creds are mutually exclusive")
+    exit 2
 }
 if ($exposeCreds.Count -gt 0) {
     Write-Host "Credential groups forwarded to the agent: $($exposeCreds -join ' ')"

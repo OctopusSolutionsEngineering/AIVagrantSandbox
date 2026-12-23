@@ -35,7 +35,9 @@ expose_azurite=0
 #                               OCTOPUS_CLI_SERVER
 #   --expose-octopus-license    OCTOPUS_SERVER_BASE64_LICENSE
 #   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
-#   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
+#   --expose-github-creds       GH_TOKEN (the host GH_TOKEN)
+#   --expose-github-package-creds GITHUB_PACKAGE_READ GH_TOKEN (from GH_TOKEN_PACKAGES, read:packages only)
+#                               the two github groups are mutually exclusive
 #   --expose-git-service-creds  GIT_SERVICE_TOKEN
 #   --expose-mailtrap-creds     MAILTRAP_USERNAME MAILTRAP_PASSWORD
 #   --expose-dockerhub-creds    DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME
@@ -222,7 +224,7 @@ while [ $# -gt 0 ]; do
       expose_creds+=(octopus-license)
       shift
       ;;
-    --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)
+    --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-github-package-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)
       group=${1#--expose-}
       expose_creds+=("${group%-creds}")
       shift
@@ -299,7 +301,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -436,6 +438,10 @@ if [ "${#allow_domains[@]}" -gt 0 ]; then
 fi
 
 # Expanded with ${...+...} so an empty list is safe under macOS's bash 3.2.
+if [[ " ${expose_creds[*]-} " == *" github "* && " ${expose_creds[*]-} " == *" github-package "* ]]; then
+  echo "$(basename "$0"): --expose-github-creds and --expose-github-package-creds are mutually exclusive" >&2
+  exit 2
+fi
 if [ "${#expose_creds[@]}" -gt 0 ]; then
   echo "Credential groups forwarded to the agent: ${expose_creds[*]}"
   for group in ${expose_creds[@]+"${expose_creds[@]}"}; do
