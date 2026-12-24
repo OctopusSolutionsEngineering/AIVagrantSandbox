@@ -2255,6 +2255,20 @@ NFT
 apply_persisted_domains
 apply_persisted_docker
 
+# Says what is being kept from earlier sessions, since nothing else on the host shows it:
+# a persisted exposure applies without a flag. After the updates above, so it is what this
+# session actually has. On stderr so it cannot mix into a --prompt run's output, which
+# is read from stdout. Nothing is printed when nothing is persisted.
+persisted_domains=
+[ ! -s "$persist_file" ] || persisted_domains=$(tr '\\n' ' ' < "$persist_file")
+persisted_docker=
+[ ! -s "$persist_docker_file" ] || persisted_docker=$(tr '\\n' ' ' < "$persist_docker_file")
+if [ -n "$persisted_domains$persisted_docker" ]; then
+  echo "Persisted exposures from earlier sessions (--clear-persisted-exposures removes them):" >&2
+  [ -z "$persisted_domains" ] || echo "  Domains: ${persisted_domains% }" >&2
+  [ -z "$persisted_docker" ] || echo "  Docker registries: ${persisted_docker% }" >&2
+fi
+
 if [ "$disable_external_access" = 1 ] || [ "${#domains[@]}" -gt 0 ]; then
   start_proxy
 fi
