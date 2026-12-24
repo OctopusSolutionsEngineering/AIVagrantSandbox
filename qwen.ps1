@@ -25,6 +25,20 @@ $allowDomains = @()
 # DNS still only resolves the allowed domains. Has no effect with
 # --enable-external-access.
 $allowCidrs = @()
+# Domains the --persist-expose-SERVICE options ask to keep: they are allowed for this
+# session like --expose-SERVICE ones, and also saved in the guest (--persist-domain), so
+# every later session allows them too, until --clear-persisted-exposures removes them all.
+# They exist to allow concurrent access to the sandbox. Sessions share one allowlist and
+# one set of firewall rules, so a plain --expose-SERVICE session can disable network
+# access for another session halfway through: the last to start replaces the allowlist
+# (dropping the other's domains), and the first to finish lifts the firewall for all.
+# Persisted domains are in every session's allowlist, so no session can take them away.
+$persistDomains = @()
+$clearPersisted = $false
+function Add-ExposedDomains([string] $flag, [string[]] $domains) {
+    $script:allowDomains += $domains
+    if ($flag.StartsWith('--persist-expose-')) { $script:persistDomains += $domains }
+}
 
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. $null means no prompt was given; '' is a given, empty one.
@@ -213,38 +227,43 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
-     if ($arg -eq '--expose-octopus') {
-         $allowDomains += @('octopus.com', 'octopus.app')
+     if ($arg -eq '--clear-persisted-exposures') {
+         $clearPersisted = $true
          $i += 1
          continue
      }
-     if ($arg -eq '--expose-github') {
-         $allowDomains += @('github.com', 'proxy.golang.org', 'sum.golang.org')
+     if (@('--expose-octopus', '--persist-expose-octopus') -contains $arg) {
+         Add-ExposedDomains $arg @('octopus.com', 'octopus.app')
          $i += 1
          continue
      }
-     if ($arg -eq '--expose-go') {
-         $allowDomains += @('go.dev', 'golang.org', 'dl.google.com', 'storage.googleapis.com')
+     if (@('--expose-github', '--persist-expose-github') -contains $arg) {
+         Add-ExposedDomains $arg @('github.com', 'proxy.golang.org', 'sum.golang.org')
          $i += 1
          continue
      }
-     if ($arg -eq '--expose-nuget') {
-         $allowDomains += @('api.nuget.org')
+     if (@('--expose-go', '--persist-expose-go') -contains $arg) {
+         Add-ExposedDomains $arg @('go.dev', 'golang.org', 'dl.google.com', 'storage.googleapis.com')
          $i += 1
          continue
      }
-     if ($arg -eq '--expose-maven') {
-         $allowDomains += @('repo.maven.apache.org', 'repo1.maven.org')
+     if (@('--expose-nuget', '--persist-expose-nuget') -contains $arg) {
+         Add-ExposedDomains $arg @('api.nuget.org')
          $i += 1
          continue
      }
-     if ($arg -eq '--expose-feedz') {
-         $allowDomains += @('f.feedz.io')
+     if (@('--expose-maven', '--persist-expose-maven') -contains $arg) {
+         Add-ExposedDomains $arg @('repo.maven.apache.org', 'repo1.maven.org')
          $i += 1
          continue
      }
-     if ($arg -eq '--expose-terraform') {
-         $allowDomains += @('registry.terraform.io')
+     if (@('--expose-feedz', '--persist-expose-feedz') -contains $arg) {
+         Add-ExposedDomains $arg @('f.feedz.io')
+         $i += 1
+         continue
+     }
+     if (@('--expose-terraform', '--persist-expose-terraform') -contains $arg) {
+         Add-ExposedDomains $arg @('registry.terraform.io')
          $i += 1
          continue
      }
@@ -340,7 +359,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --thinking VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --thinking VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -608,6 +627,16 @@ if ($allowDomains.Count -gt 0) {
     foreach ($domain in $allowDomains) {
         $sessionArgs += ' --allow-domain ' + (ConvertTo-ShellQuoted $domain)
     }
+}
+if ($persistDomains.Count -gt 0) {
+    Write-Host "Domains kept reachable for later sessions too: $($persistDomains -join ' ')"
+    foreach ($domain in $persistDomains) {
+        $sessionArgs += ' --persist-domain ' + (ConvertTo-ShellQuoted $domain)
+    }
+}
+if ($clearPersisted) {
+    Write-Host "Domains kept from earlier sessions cleared"
+    $sessionArgs += ' --clear-persisted-domains'
 }
 if (($exposeCreds -contains 'github') -and ($exposeCreds -contains 'github-package')) {
     [Console]::Error.WriteLine("qwen.ps1: --expose-github-creds and --expose-github-package-creds are mutually exclusive")

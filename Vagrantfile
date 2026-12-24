@@ -1925,11 +1925,20 @@ fwdchain=AGENT_NO_EXTERNAL_FWD
 dnschain=AGENT_NO_EXTERNAL_DNS
 nfttable=agent_egress
 
+# Domains kept between sessions by --persist-domain, one per line. Root-owned, like the
+# rest of /etc/agent-proxy, so the agent cannot add to it. Every session adds them to its
+# allowlist, whatever flags it was given, until --clear-persisted-domains empties the file.
+# This is what allows concurrent access to the sandbox: the allowlist is rewritten by
+# whichever session starts last, so a session given only --allow-domain can disable
+# network access for another one halfway through by replacing the list under it. Domains
+# in this file are added to every session's list, so a replacement keeps them.
+persist_file=/etc/agent-proxy/persisted-domains
+
 # At least two labels, so a stray "com" cannot allow a whole top-level domain.
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--allow-cidr CIDR[,CIDR...]]... [--expose-creds GROUP]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--persist-domain DOMAIN[,DOMAIN...]]... [--clear-persisted-domains] [--allow-cidr CIDR[,CIDR...]]... [--expose-creds GROUP]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
@@ -1939,6 +1948,10 @@ expose_dockerhub=0
 expose_mcr=0
 expose_ghcr=0
 domains=()
+# The --persist-domain ones, which are also in domains for this session, and whether
+# --clear-persisted-domains was given.
+persist_domains=()
+clear_persisted=0
 # Address ranges let through the firewall, in normalised form, split by family because
 # iptables and ip6tables each take only their own.
 cidrs4=()
@@ -1974,8 +1987,13 @@ while [ "$#" -gt 0 ]; do
       cred_groups+=("$2")
       shift 2
       ;;
-    --allow-domain)
+    --clear-persisted-domains)
+      clear_persisted=1
+      shift
+      ;;
+    --allow-domain | --persist-domain)
       [ "$#" -ge 2 ] || usage
+      flag=$1
       IFS=, read -r -a parts <<< "$2"
       for domain in "${parts[@]}"; do
         # Lower-cased, and a leading "*." or "." or trailing "." dropped: every entry
@@ -1990,6 +2008,7 @@ while [ "$#" -gt 0 ]; do
           exit 2
         fi
         domains+=("$domain")
+        [ "$flag" != --persist-domain ] || persist_domains+=("$domain")
       done
       shift 2
       ;;
@@ -2034,6 +2053,32 @@ case $1 in
   *) echo "agent-session: unknown agent launcher '$1'" >&2; exit 2 ;;
 esac
 shift
+
+# Updates the persisted list, then adds it to this session's domains. Clearing comes first,
+# so a session given both starts from an empty list and keeps only its own --persist-domain
+# ones. The file is replaced by a rename, so a concurrent session never reads half of it.
+# Entries are checked again on the way out, though only root can write the file.
+apply_persisted_domains() {
+  if [ "$clear_persisted" = 1 ]; then
+    rm -f "$persist_file"
+  fi
+  if [ "${#persist_domains[@]}" -gt 0 ]; then
+    { cat "$persist_file" 2>/dev/null || true; printf '%s\n' "${persist_domains[@]}"; } \\
+      | sort -u > "$persist_file.new"
+    chmod 644 "$persist_file.new"
+    mv -f "$persist_file.new" "$persist_file"
+  fi
+  if [ -s "$persist_file" ]; then
+    while IFS= read -r domain; do
+      [ -n "$domain" ] || continue
+      if ! [[ $domain =~ $domain_re ]]; then
+        echo "agent-session: ignoring '$domain' in $persist_file, which is not a domain name" >&2
+        continue
+      fi
+      domains+=("$domain")
+    done < "$persist_file"
+  fi
+}
 
 start_proxy() {
   if [ "${#domains[@]}" -gt 0 ]; then
@@ -2167,6 +2212,8 @@ NFT
   # Names resolved before the rules went in would otherwise still be answered from cache.
   resolvectl flush-caches 2>/dev/null || true
 }
+
+apply_persisted_domains
 
 if [ "$disable_external_access" = 1 ] || [ "${#domains[@]}" -gt 0 ]; then
   start_proxy

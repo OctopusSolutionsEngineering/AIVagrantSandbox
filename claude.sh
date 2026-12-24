@@ -177,6 +177,26 @@ allow_domains=(anthropic.com platform.claude.com claude.ai)
 # DNS still only resolves the allowed domains. Has no effect with
 # --enable-external-access.
 allow_cidrs=()
+# Domains the --persist-expose-SERVICE options ask to keep: they are allowed for this
+# session like --expose-SERVICE ones, and also saved in the guest (--persist-domain), so
+# every later session allows them too, until --clear-persisted-exposures removes them all.
+# They exist to allow concurrent access to the sandbox. Sessions share one allowlist and
+# one set of firewall rules, so a plain --expose-SERVICE session can disable network
+# access for another session halfway through: the last to start replaces the allowlist
+# (dropping the other's domains), and the first to finish lifts the firewall for all.
+# Persisted domains are in every session's allowlist, so no session can take them away.
+persist_domains=()
+clear_persisted=0
+# add_exposed_domains FLAG DOMAIN...: allows the domains, and persists them when FLAG is a
+# --persist-expose-* one.
+add_exposed_domains() {
+  local flag=$1
+  shift
+  allow_domains+=("$@")
+  case $flag in
+    --persist-expose-*) persist_domains+=("$@") ;;
+  esac
+}
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -196,32 +216,36 @@ while [ $# -gt 0 ]; do
       expose_ghcr=1
       shift
       ;;
-    --expose-octopus)
-      allow_domains+=(octopus.com octopus.app)
+    --clear-persisted-exposures)
+      clear_persisted=1
       shift
       ;;
-    --expose-github)
-      allow_domains+=(github.com proxy.golang.org sum.golang.org)
+    --expose-octopus | --persist-expose-octopus)
+      add_exposed_domains "$1" octopus.com octopus.app
       shift
       ;;
-    --expose-go)
-      allow_domains+=(go.dev golang.org dl.google.com storage.googleapis.com)
+    --expose-github | --persist-expose-github)
+      add_exposed_domains "$1" github.com proxy.golang.org sum.golang.org
       shift
       ;;
-    --expose-nuget)
-      allow_domains+=(api.nuget.org)
+    --expose-go | --persist-expose-go)
+      add_exposed_domains "$1" go.dev golang.org dl.google.com storage.googleapis.com
       shift
       ;;
-    --expose-maven)
-      allow_domains+=(repo.maven.apache.org repo1.maven.org)
+    --expose-nuget | --persist-expose-nuget)
+      add_exposed_domains "$1" api.nuget.org
       shift
       ;;
-    --expose-feedz)
-      allow_domains+=(f.feedz.io)
+    --expose-maven | --persist-expose-maven)
+      add_exposed_domains "$1" repo.maven.apache.org repo1.maven.org
       shift
       ;;
-    --expose-terraform)
-      allow_domains+=(registry.terraform.io)
+    --expose-feedz | --persist-expose-feedz)
+      add_exposed_domains "$1" f.feedz.io
+      shift
+      ;;
+    --expose-terraform | --persist-expose-terraform)
+      add_exposed_domains "$1" registry.terraform.io
       shift
       ;;
     --expose-octopus-license)
@@ -305,7 +329,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -439,6 +463,16 @@ if [ "${#allow_domains[@]}" -gt 0 ]; then
   for domain in "${allow_domains[@]}"; do
     session_args="$session_args --allow-domain $(printf '%q' "$domain")"
   done
+fi
+if [ "${#persist_domains[@]}" -gt 0 ]; then
+  echo "Domains kept reachable for later sessions too: ${persist_domains[*]}"
+  for domain in "${persist_domains[@]}"; do
+    session_args="$session_args --persist-domain $(printf '%q' "$domain")"
+  done
+fi
+if [ "$clear_persisted" = 1 ]; then
+  echo "Domains kept from earlier sessions cleared"
+  session_args="$session_args --clear-persisted-domains"
 fi
 
 # Expanded with ${...+...} so an empty list is safe under macOS's bash 3.2.
