@@ -240,7 +240,7 @@ while ($i -lt $args.Count) {
         $i += 1
     }
     elseif (@('--expose-maven', '--persist-expose-maven') -contains $arg) {
-        Add-ExposedDomains $arg @('repo.maven.apache.org', 'repo1.maven.org')
+        Add-ExposedDomains $arg @('repo.maven.apache.org', 'repo1.maven.org', 'oss.sonatype.org', 'jitpack.io')
         $i += 1
     }
     elseif (@('--expose-feedz', '--persist-expose-feedz') -contains $arg) {

@@ -285,7 +285,7 @@ while [ $# -gt 0 ]; do
          shift
           ;;
       --expose-maven | --persist-expose-maven)
-         add_exposed_domains "$1" repo.maven.apache.org repo1.maven.org
+         add_exposed_domains "$1" repo.maven.apache.org repo1.maven.org oss.sonatype.org jitpack.io
          shift
           ;;
       --expose-feedz | --persist-expose-feedz)
