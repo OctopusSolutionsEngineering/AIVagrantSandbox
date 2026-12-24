@@ -185,8 +185,14 @@ allow_cidrs=()
 # access for another session halfway through: the last to start replaces the allowlist
 # (dropping the other's domains), and the first to finish lifts the firewall for all.
 # Persisted domains are in every session's allowlist, so no session can take them away.
+# --persist-expose-dockerhub and --persist-expose-mcr are --expose-dockerhub and --expose-mcr
+# that are also saved in the guest (--persist-docker), so every later session lets dockerd
+# reach them too. Like the domain ones, they allow concurrent access to the sandbox: the last
+# session to start sets which registries dockerd may reach, so a plain --expose- session can
+# cut off another one's pulls halfway through.
 persist_domains=()
 clear_persisted=0
+persist_docker=()
 # add_exposed_domains FLAG DOMAIN...: allows the domains, and persists them when FLAG is a
 # --persist-expose-* one.
 add_exposed_domains() {
@@ -210,6 +216,16 @@ while [ $# -gt 0 ]; do
       ;;
     --expose-mcr)
       expose_mcr=1
+      shift
+      ;;
+    --persist-expose-dockerhub)
+      expose_dockerhub=1
+      persist_docker+=(dockerhub)
+      shift
+      ;;
+    --persist-expose-mcr)
+      expose_mcr=1
+      persist_docker+=(mcr)
       shift
       ;;
     --expose-ghcr)
@@ -329,7 +345,7 @@ while [ $# -gt 0 ]; do
       fi
       ;;
     *)
-      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
+      echo "claude.sh: unknown argument: $1 (expected --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --model NAME, --resume [SESSION], --prompt TEXT, --append-system-prompt TEXT, --stream, --token-usage, --capture-session, --capture-output, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, or --enable-external-access)" >&2
       exit 1
       ;;
   esac
@@ -464,6 +480,10 @@ if [ "${#allow_domains[@]}" -gt 0 ]; then
     session_args="$session_args --allow-domain $(printf '%q' "$domain")"
   done
 fi
+for registry in ${persist_docker[@]+"${persist_docker[@]}"}; do
+  echo "Docker $registry kept reachable for later sessions too"
+  session_args="$session_args --persist-docker $registry"
+done
 if [ "${#persist_domains[@]}" -gt 0 ]; then
   echo "Domains kept reachable for later sessions too: ${persist_domains[*]}"
   for domain in "${persist_domains[@]}"; do
@@ -472,7 +492,7 @@ if [ "${#persist_domains[@]}" -gt 0 ]; then
 fi
 if [ "$clear_persisted" = 1 ]; then
   echo "Domains kept from earlier sessions cleared"
-  session_args="$session_args --clear-persisted-domains"
+  session_args="$session_args --clear-persisted-domains --clear-persisted-docker"
 fi
 
 # Expanded with ${...+...} so an empty list is safe under macOS's bash 3.2.

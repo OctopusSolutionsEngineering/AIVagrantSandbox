@@ -1933,12 +1933,16 @@ nfttable=agent_egress
 # network access for another one halfway through by replacing the list under it. Domains
 # in this file are added to every session's list, so a replacement keeps them.
 persist_file=/etc/agent-proxy/persisted-domains
+# The same for the Docker registries --expose-dockerhub and --expose-mcr let dockerd reach,
+# by name (dockerhub, mcr), one per line. Applied only to a session with external access
+# disabled, the only kind where dockerd is shut in.
+persist_docker_file=/etc/agent-proxy/persisted-docker
 
 # At least two labels, so a stray "com" cannot allow a whole top-level domain.
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--persist-domain DOMAIN[,DOMAIN...]]... [--clear-persisted-domains] [--allow-cidr CIDR[,CIDR...]]... [--expose-creds GROUP]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--persist-domain DOMAIN[,DOMAIN...]]... [--clear-persisted-domains] [--persist-docker dockerhub|mcr]... [--clear-persisted-docker] [--allow-cidr CIDR[,CIDR...]]... [--expose-creds GROUP]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
@@ -1952,6 +1956,8 @@ domains=()
 # --clear-persisted-domains was given.
 persist_domains=()
 clear_persisted=0
+persist_docker=()
+clear_persisted_docker=0
 # Address ranges let through the firewall, in normalised form, split by family because
 # iptables and ip6tables each take only their own.
 cidrs4=()
@@ -1990,6 +1996,18 @@ while [ "$#" -gt 0 ]; do
     --clear-persisted-domains)
       clear_persisted=1
       shift
+      ;;
+    --clear-persisted-docker)
+      clear_persisted_docker=1
+      shift
+      ;;
+    --persist-docker)
+      [ "$#" -ge 2 ] || usage
+      case $2 in
+        dockerhub|mcr) persist_docker+=("$2") ;;
+        *) echo "agent-session: '$2' is not a Docker registry that can be persisted (dockerhub or mcr), refusing to start" >&2; exit 2 ;;
+      esac
+      shift 2
       ;;
     --allow-domain | --persist-domain)
       [ "$#" -ge 2 ] || usage
@@ -2077,6 +2095,27 @@ apply_persisted_domains() {
       fi
       domains+=("$domain")
     done < "$persist_file"
+  fi
+}
+
+# The same for the persisted Docker registries: updated, then switched on for this session.
+apply_persisted_docker() {
+  if [ "$clear_persisted_docker" = 1 ]; then
+    rm -f "$persist_docker_file"
+  fi
+  if [ "${#persist_docker[@]}" -gt 0 ]; then
+    { cat "$persist_docker_file" 2>/dev/null || true; printf '%s\n' "${persist_docker[@]}"; } \\
+      | sort -u > "$persist_docker_file.new"
+    chmod 644 "$persist_docker_file.new"
+    mv -f "$persist_docker_file.new" "$persist_docker_file"
+  fi
+  if [ -s "$persist_docker_file" ]; then
+    while IFS= read -r registry; do
+      case $registry in
+        dockerhub) expose_dockerhub=1 ;;
+        mcr) expose_mcr=1 ;;
+      esac
+    done < "$persist_docker_file"
   fi
 }
 
@@ -2214,6 +2253,7 @@ NFT
 }
 
 apply_persisted_domains
+apply_persisted_docker
 
 if [ "$disable_external_access" = 1 ] || [ "${#domains[@]}" -gt 0 ]; then
   start_proxy
