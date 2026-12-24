@@ -238,6 +238,14 @@ filesystem into all of the disk. If you enlarge the VM's virtual disk on the hos
 the next `vagrant up` (or `vagrant provision --provision-with grow-root`) claims the new
 space too.
 
+`/tmp` is on the same filesystem. The `tmp-cleaner` timer checks it every five minutes, and
+once the filesystem is 85% full it removes files from `/tmp`, starting with those older than
+7 days, then 1 day, 6 hours and 1 hour, stopping as soon as usage drops below 85%. Anything
+modified within the last hour is kept, but an older file can be removed even if a running
+program still needs it, so keep nothing important in `/tmp`. `journalctl -u tmp-cleaner`
+(as `vagrant`, with `sudo`) shows what it did. An existing box gets it on its next `vagrant up`, or
+with `vagrant provision --provision-with tmp-cleaner`.
+
 # Running Claude Code in a JetBrains IDE
 
 The `claude.sh` or `claude.ps1` script is expected to be called by the IDE when launching Claude Code.

@@ -2602,6 +2602,91 @@ UNIT
     echo "cron-deny: cron is denied to #{AGENT_USER} (/etc/cron.allow: $(paste -sd, /etc/cron.allow))"
   SHELL
 
+  # Cleans out /tmp when the disk is filling up. /tmp is on the root filesystem, builds and
+  # test runs leave a lot in it, and Ubuntu only removes what is 30 days old. A timer checks
+  # every five minutes; below the threshold nothing is touched. Above it, the oldest files
+  # go first, and it stops as soon as usage is back under the threshold. Nothing newer than
+  # an hour is ever removed, so work in progress is mostly safe even when something other
+  # than /tmp is what fills the disk.
+  #
+  # The deleting is left to systemd-tmpfiles because this is root removing files from a
+  # directory the agent writes to: it does not follow symlinks, so the agent cannot swap
+  # one in to have root delete something elsewhere, and it skips sockets that are in use.
+  config.vm.provision "tmp-cleaner",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    cat > /usr/local/sbin/tmp-cleaner <<'SCRIPT'
+#!/bin/bash
+# Written by the tmp-cleaner provisioner; run by tmp-cleaner.timer.
+set -euo pipefail
+
+# Percentage of the filesystem's space, or of its inodes, at which cleaning starts.
+threshold=85
+
+usage() {
+  df --output=pcent,ipcent /tmp | awk 'NR == 2 { s = $1 + 0; i = $2 + 0; print (s > i ? s : i) }'
+}
+
+before=$(usage)
+[ "$before" -ge "$threshold" ] || exit 0
+
+for age in 7d 1d 6h 1h; do
+  # The x and X lines spare the private /tmp of running services, and the X11 and similar
+  # socket directories, as Ubuntu's own rules do. %b is the current boot ID.
+  systemd-tmpfiles --clean - <<RULES || echo "some files older than $age could not be removed" >&2
+e /tmp - - - $age
+x /tmp/systemd-private-%b-*
+X /tmp/systemd-private-%b-*/tmp
+x /tmp/.*-unix
+RULES
+  now=$(usage)
+  echo "removed files older than $age from /tmp: usage was $before%, now $now%"
+  [ "$now" -ge "$threshold" ] || exit 0
+done
+
+echo "usage is still $now% after cleaning /tmp; something else is filling the disk" >&2
+SCRIPT
+    chown root:root /usr/local/sbin/tmp-cleaner
+    chmod 755 /usr/local/sbin/tmp-cleaner
+
+    # No PrivateTmp here: the service has to see the real /tmp.
+    cat > /etc/systemd/system/tmp-cleaner.service <<'UNIT'
+[Unit]
+Description=Clean out /tmp when the disk is getting full
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tmp-cleaner
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateNetwork=yes
+UNIT
+
+    cat > /etc/systemd/system/tmp-cleaner.timer <<'UNIT'
+[Unit]
+Description=Check every five minutes whether /tmp needs cleaning out
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+    chmod 644 /etc/systemd/system/tmp-cleaner.service /etc/systemd/system/tmp-cleaner.timer
+    systemctl daemon-reload
+    systemctl enable tmp-cleaner.timer
+    systemctl restart tmp-cleaner.timer
+  SHELL
+
   # The agent's own settings and briefing files are root:root 0444, but they sit in
   # directories the agent owns (~/.claude, ~/.agents, ~/.qwen), and unlink and rename are
   # governed by write permission on the parent directory, not on the file. So the mode
