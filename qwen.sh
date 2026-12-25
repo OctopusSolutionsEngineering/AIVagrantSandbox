@@ -8,6 +8,7 @@ export VAGRANT_DOTFILE_PATH="${VAGRANT_DOTFILE_PATH:-$HOME/.vagrant-dots/aivagra
 model=
 context_window_size=
 reasoning_effort=
+thinking=
 ollama_host=
 enable_external_access=0
 
@@ -24,6 +25,36 @@ allow_domains=()
 # DNS still only resolves the allowed domains. Has no effect with
 # --enable-external-access.
 allow_cidrs=()
+# Domains the --persist-expose-SERVICE options ask to keep: they are allowed for this
+# session like --expose-SERVICE ones, and also saved in the guest (--persist-domain), so
+# every later session allows them too, until --clear-persisted-exposures removes them all.
+# They exist to allow concurrent access to the sandbox. Sessions share one allowlist and
+# one set of firewall rules, so a plain --expose-SERVICE session can disable network
+# access for another session halfway through: the last to start replaces the allowlist
+# (dropping the other's domains), and the first to finish lifts the firewall for all.
+# Persisted domains are in every session's allowlist, so no session can take them away.
+# --persist-expose-dockerhub and --persist-expose-mcr are --expose-dockerhub and --expose-mcr
+# that are also saved in the guest (--persist-docker), so every later session lets dockerd
+# reach them too. Like the domain ones, they allow concurrent access to the sandbox: the last
+# session to start sets which registries dockerd may reach, so a plain --expose- session can
+# cut off another one's pulls halfway through.
+persist_domains=()
+clear_persisted=0
+persist_docker=()
+# --persist-claude saves the hostnames Claude Code itself needs (anthropic.com,
+# platform.claude.com, claude.ai) in the guest, so every later session allows them too.
+# For concurrent access: a session started by a script that does not allow them (qwen's)
+# replaces the shared allowlist and would otherwise cut off a running Claude session.
+# add_exposed_domains FLAG DOMAIN...: allows the domains, and persists them when FLAG is a
+# --persist-expose-* one.
+add_exposed_domains() {
+  local flag=$1
+  shift
+  allow_domains+=("$@")
+  case $flag in
+    --persist-expose-*) persist_domains+=("$@") ;;
+  esac
+}
 
 # With --prompt (or -p), qwen runs the prompt non-interactively and exits instead of
 # opening an interactive session. Tracked separately from the text so that an empty
@@ -85,9 +116,12 @@ expose_azurite=0
 # --expose-GROUP-creds forwards one group of the optional credentials the host pushed into
 # the guest at `vagrant up` to the agent, for this session only:
 #   --expose-octopus-creds      OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY
-#                               OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER
+#                               OCTOPUS_CLI_SERVER
+#   --expose-octopus-license    OCTOPUS_SERVER_BASE64_LICENSE
 #   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
-#   --expose-github-creds       GITHUB_PACKAGE_READ GH_TOKEN
+#   --expose-github-creds       GH_TOKEN (the host GH_TOKEN)
+#   --expose-github-package-creds GITHUB_PACKAGE_READ GH_TOKEN (from GH_TOKEN_PACKAGES, read:packages only)
+#                               the two github groups are mutually exclusive
 #   --expose-git-service-creds  GIT_SERVICE_TOKEN
 #   --expose-mailtrap-creds     MAILTRAP_USERNAME MAILTRAP_PASSWORD
 #   --expose-dockerhub-creds    DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME
@@ -212,23 +246,61 @@ while [ $# -gt 0 ]; do
          expose_mcr=1
          shift
           ;;
+      --persist-expose-dockerhub)
+        expose_dockerhub=1
+        persist_docker+=(dockerhub)
+        shift
+        ;;
+      --persist-expose-mcr)
+        expose_mcr=1
+        persist_docker+=(mcr)
+        shift
+        ;;
       --expose-ghcr)
          expose_ghcr=1
          shift
           ;;
-      --expose-octopus)
-         allow_domains+=(octopus.com octopus.app)
+      --persist-claude)
+        persist_domains+=(anthropic.com platform.claude.com claude.ai)
+        shift
+        ;;
+      --clear-persisted-exposures)
+        clear_persisted=1
+        shift
+        ;;
+      --expose-octopus | --persist-expose-octopus)
+         add_exposed_domains "$1" octopus.com octopus.app
          shift
           ;;
-      --expose-github)
-         allow_domains+=(github.com proxy.golang.org sum.golang.org)
+      --expose-github | --persist-expose-github)
+         add_exposed_domains "$1" github.com proxy.golang.org sum.golang.org
          shift
           ;;
-      --expose-go)
-         allow_domains+=(go.dev golang.org dl.google.com storage.googleapis.com)
+      --expose-go | --persist-expose-go)
+         add_exposed_domains "$1" go.dev golang.org dl.google.com storage.googleapis.com
          shift
           ;;
-      --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)
+      --expose-nuget | --persist-expose-nuget)
+         add_exposed_domains "$1" api.nuget.org
+         shift
+          ;;
+      --expose-maven | --persist-expose-maven)
+         add_exposed_domains "$1" repo.maven.apache.org repo1.maven.org oss.sonatype.org central.sonatype.com jitpack.io
+         shift
+          ;;
+      --expose-feedz | --persist-expose-feedz)
+         add_exposed_domains "$1" f.feedz.io
+         shift
+          ;;
+      --expose-terraform | --persist-expose-terraform)
+         add_exposed_domains "$1" registry.terraform.io
+         shift
+          ;;
+      --expose-octopus-license)
+         expose_creds+=(octopus-license)
+         shift
+          ;;
+      --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-github-package-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)
          group=${1#--expose-}
          expose_creds+=("${group%-creds}")
          shift
@@ -278,12 +350,13 @@ while [ $# -gt 0 ]; do
          add_forward_ports "$1" "$2"
          shift 2
           ;;
-      --context-window-size | --model | --ollama-host | --reasoning-effort | --prompt | -p | --append-system-prompt | --allow-domain | --allow-cidr)
+      --context-window-size | --model | --ollama-host | --reasoning-effort | --thinking | --prompt | -p | --append-system-prompt | --allow-domain | --allow-cidr)
          [ $# -ge 2 ] || { echo "qwen.sh: $1 needs a value" >&2; exit 1; }
         case $1 in
              --model)                 model=$2 ;;
              --context-window-size)         context_window_size=$2 ;;
              --reasoning-effort)      reasoning_effort=$2 ;;
+             --thinking)              thinking=$2 ;;
              --ollama-host)           ollama_host=$2 ;;
              --prompt | -p)           prompt=$2; have_prompt=1 ;;
              --append-system-prompt)  append_system_prompt=$2; have_append_system_prompt=1 ;;
@@ -293,7 +366,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-octopus-creds, --expose-azure-creds, --expose-github-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --thinking VALUE, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -324,6 +397,14 @@ if [ -n "$reasoning_effort" ]; then
   case "$reasoning_effort" in
        none | low | medium | high | max) ;;
           *) echo "qwen.sh: --reasoning-effort must be one of: none, low, medium, high, max"; exit 1 ;;
+  esac
+fi
+
+# Validate thinking (the default reasoning effort written to capabilities.reasoning).
+if [ -n "$thinking" ]; then
+  case "$thinking" in
+       low | medium | high | xhigh) ;;
+          *) echo "qwen.sh: --thinking must be one of: low, medium, high, xhigh"; exit 1 ;;
   esac
 fi
 
@@ -450,7 +531,7 @@ fi
 # install from replacing it. When the flag is set it is cleared just for the install and
 # put back whether or not the install worked; failing to put it back is an error, since
 # the agent could then replace the file. When it is not set, nothing changes.
-if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" ] || [ -n "$ollama_host" ]; then
+if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" ] || [ -n "$thinking" ] || [ -n "$ollama_host" ]; then
   case $ollama_host in
      ''|*://*) base_url=$ollama_host ;;
      *)        base_url="http://$ollama_host:11434/v1" ;;
@@ -459,10 +540,10 @@ if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" 
   settings=/home/claude/.qwen/settings.json
   # jq's --argjson needs valid JSON; null is what the filter treats as "not given".
   context_window_json=${context_window_size:-null}
-  filter='(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end)'
+  filter='(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end) | (if $t == "" then . else .modelProviders.openai[0].capabilities.reasoning |= ((. // {}) | .profile //= "openai-effort" | .efforts //= ["low", "medium", "high", "xhigh"] | .defaultEffort = $t) end)'
 
   echo "Updating $settings in the guest ..."
-  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_json' --arg m '$model' --arg r '$reasoning_effort' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
+  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_json' --arg m '$model' --arg r '$reasoning_effort' --arg t '$thinking' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
      && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then \
           sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=\$?; \
             sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ \$s = 0 ]; }; \
@@ -546,7 +627,25 @@ if [ "${#allow_domains[@]}" -gt 0 ]; then
     session_args="$session_args --allow-domain $(printf '%q' "$domain")"
   done
 fi
+for registry in ${persist_docker[@]+"${persist_docker[@]}"}; do
+  echo "Docker $registry kept reachable for later sessions too"
+  session_args="$session_args --persist-docker $registry"
+done
+if [ "${#persist_domains[@]}" -gt 0 ]; then
+  echo "Domains kept reachable for later sessions too: ${persist_domains[*]}"
+  for domain in "${persist_domains[@]}"; do
+    session_args="$session_args --persist-domain $(printf '%q' "$domain")"
+  done
+fi
+if [ "$clear_persisted" = 1 ]; then
+  echo "Domains kept from earlier sessions cleared"
+  session_args="$session_args --clear-persisted-domains --clear-persisted-docker"
+fi
 # Expanded with ${...+...} so an empty list is safe under macOS's bash 3.2.
+if [[ " ${expose_creds[*]-} " == *" github "* && " ${expose_creds[*]-} " == *" github-package "* ]]; then
+  echo "$(basename "$0"): --expose-github-creds and --expose-github-package-creds are mutually exclusive" >&2
+  exit 2
+fi
 if [ "${#expose_creds[@]}" -gt 0 ]; then
   echo "Credential groups forwarded to the agent: ${expose_creds[*]}"
   for group in ${expose_creds[@]+"${expose_creds[@]}"}; do

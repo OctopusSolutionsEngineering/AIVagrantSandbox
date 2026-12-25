@@ -114,9 +114,10 @@ into the guest as root-owned files under `/etc`, refreshed on every boot.
 | `OCTOPUS_API_KEY` | no | `/etc/octopus_api_key.env` | with `--expose-octopus-creds` |
 | `OCTOPUS_APIKEY` | no | `/etc/octopus_apikey.env` | with `--expose-octopus-creds` |
 | `OCTOPUS_URL` | no | `/etc/octopus_url.env` | with `--expose-octopus-creds` |
-| `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` | with `--expose-github-creds` |
+| `GITHUB_PACKAGE_READ` | no | `/etc/github_package_read.env` | with `--expose-github-package-creds` |
+| `GH_TOKEN_PACKAGES` | no | `/etc/gh_token_packages.env`, as `GH_TOKEN` | with `--expose-github-package-creds`, as `GH_TOKEN` |
 | `GH_TOKEN` | no | `/etc/gh_token.env` | with `--expose-github-creds` |
-| `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` | with `--expose-octopus-creds` |
+| `OCTOPUS_SERVER_BASE64_LICENSE` | no | `/etc/octopus_server_base64_license.env` | with `--expose-octopus-license` |
 | `GIT_SERVICE_TOKEN` | no | `/etc/git_service_token.env` | with `--expose-git-service-creds` |
 | `MAILTRAP_USERNAME` | no | `/etc/mailtrap_username.env` | with `--expose-mailtrap-creds` |
 | `MAILTRAP_PASSWORD` | no | `/etc/mailtrap_password.env` | with `--expose-mailtrap-creds` |
@@ -131,7 +132,7 @@ export OCTOPUS_API_KEY='your-key-here'
 export OCTOPUS_APIKEY='your-key-here'
 export OCTOPUS_URL='https://your-instance.octopus.app'
 export GITHUB_PACKAGE_READ='your-token-here'
-export GH_TOKEN='your-token-here'
+export GH_TOKEN_PACKAGES='your-token-here'
 export OCTOPUS_SERVER_BASE64_LICENSE='your-base64-license-here'
 export GIT_SERVICE_TOKEN='your-token-here'
 export MAILTRAP_USERNAME='your-username-here'
@@ -141,6 +142,11 @@ export DOCKER_HUB_USERNAME='your-username-here'
 export OCTOPUS_CLI_SERVER='https://your-instance.octopus.app'
 vagrant up
 ```
+
+`GH_TOKEN_PACKAGES` is the one variable whose name changes on the way in: with
+`--expose-github-package-creds` the agent sees it as `GH_TOKEN`, which is what `gh` reads. The
+host's own `GH_TOKEN`, often a broader token for the host's `gh`, is only forwarded (unchecked)
+by `--expose-github-creds`, which cannot be combined with `--expose-github-package-creds`.
 
 The optional ones are reported and skipped if unset, so the box still comes up without
 them. A key that was provisioned earlier is left in place rather than deleted when it is
@@ -154,8 +160,8 @@ drop to that account. Only `claude-agent` forwards `ANTHROPIC_API_KEY`, since Qw
 no use for it, and it always does.
 
 The optional credentials are grouped by service, and neither launcher forwards a group
-unless the session asks for it: pass `--expose-octopus-creds`, `--expose-azure-creds`,
-`--expose-github-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
+unless the session asks for it: pass `--expose-octopus-creds`, `--expose-octopus-license`,
+`--expose-azure-creds`, `--expose-github-creds`, `--expose-github-package-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
 `--expose-dockerhub-creds` to `claude.sh`/`claude.ps1`/`qwen.sh`/`qwen.ps1` (each can be
 combined with the others). A session given none of them starts with no optional
 credentials in its environment, even though the files are in the guest. The groups are
@@ -169,14 +175,17 @@ it. The optional credentials carry no such rule and are readable by commands the
 runs — which is what makes them usable from `az` or `octo`, and what to weigh before
 adding a key here.
 
-`GH_TOKEN` is checked against GitHub before it is sent to the guest, because `gh` picks it
-up from the agent's environment and so the agent can do anything the token allows. It
+`--expose-github-creds` and `--expose-github-package-creds` both put a `GH_TOKEN` in the agent's environment and cannot be combined. The first forwards the host's own `GH_TOKEN` as it is; the second is the narrow case where the guest only pulls packages.
+
+`GH_TOKEN_PACKAGES` is checked against GitHub before it is sent to the guest, because `gh`
+picks it up from the agent's environment as `GH_TOKEN`, and so the agent can do anything
+the token allows. It
 must be a classic personal access token with the `read:packages` scope and nothing else
 (GitHub's `X-OAuth-Scopes` header must read exactly `read:packages`). `vagrant up`,
 `reload`, `provision` and `resume` refuse to continue if the token has any other scope, is
 rejected, is a fine-grained or app token whose scopes GitHub does not report that way, or
-cannot be checked because api.github.com is unreachable. Unset `GH_TOKEN` to bring the box
-up without it.
+cannot be checked because api.github.com is unreachable. Unset `GH_TOKEN_PACKAGES` to bring
+the box up without it.
 
 `GIT_SERVICE_TOKEN` is the token for a mock Git service, which uses it to add new users
 to the service. The mock service is quite limited in scope: it is a stand-in for testing,
@@ -229,6 +238,14 @@ filesystem into all of the disk. If you enlarge the VM's virtual disk on the hos
 the next `vagrant up` (or `vagrant provision --provision-with grow-root`) claims the new
 space too.
 
+`/tmp` is on the same filesystem. The `tmp-cleaner` timer checks it every five minutes, and
+once the filesystem is 85% full it removes files from `/tmp`, starting with those older than
+7 days, then 1 day, 6 hours and 1 hour, stopping as soon as usage drops below 85%. Anything
+modified within the last hour is kept, but an older file can be removed even if a running
+program still needs it, so keep nothing important in `/tmp`. `journalctl -u tmp-cleaner`
+(as `vagrant`, with `sudo`) shows what it did. An existing box gets it on its next `vagrant up`, or
+with `vagrant provision --provision-with tmp-cleaner`.
+
 # Running Claude Code in a JetBrains IDE
 
 The `claude.sh` or `claude.ps1` script is expected to be called by the IDE when launching Claude Code.
@@ -255,9 +272,19 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
-| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-nuget` | flag | Let the agent reach `api.nuget.org` and its subdomains through the guest's proxy, so NuGet packages can be restored from nuget.org. It is not allowed otherwise |
+| `--expose-maven` | flag | Let the agent reach `repo.maven.apache.org`, `repo1.maven.org`, `oss.sonatype.org`, `central.sonatype.com` and `jitpack.io` and their subdomains through the guest's proxy, so Maven artifacts can be resolved from Maven Central, Sonatype (including snapshots) and JitPack. They are not allowed otherwise |
+| `--expose-feedz` | flag | Let the agent reach `f.feedz.io` and its subdomains through the guest's proxy, so packages can be restored from Feedz.io feeds. It is not allowed otherwise |
+| `--expose-terraform` | flag | Let the agent reach `registry.terraform.io` and its subdomains through the guest's proxy, for the Terraform registry. It is not allowed otherwise |
+| `--persist-expose-<service>` | flag | One for each of `--expose-octopus`, `--expose-github`, `--expose-go`, `--expose-nuget`, `--expose-maven`, `--expose-feedz` and `--expose-terraform` (for example `--persist-expose-maven`). Does what the `--expose-` option does, and also saves its domains in the guest, so every later session allows them too. It is meant for concurrent access to the sandbox: sessions share one allowlist and one set of firewall rules, so a plain `--expose-` option can disable network access for another running session halfway through, whereas persisted domains stay in every session's allowlist |
+| `--clear-persisted-exposures` | flag | Remove every domain saved by a `--persist-expose-<service>` option. Applied before this session's own `--persist-expose-` options, so it can be combined with them |
+| `--persist-claude` | flag | Save the hostnames Claude Code needs (`anthropic.com`, `platform.claude.com`, `claude.ai`) in the guest, so every later session allows them too. It is for concurrent access: a session started by a script that doesn't allow them, such as `qwen.sh`, replaces the shared allowlist and would otherwise cut a running Claude session off. `--clear-persisted-exposures` removes them |
+| `--persist-expose-dockerhub`, `--persist-expose-mcr` | flag | Do what `--expose-dockerhub` and `--expose-mcr` do, and also save the registry in the guest, so every later session with external access disabled lets Docker reach it too. Like the domain options, they are for concurrent access: the last session to start sets which registries Docker may reach, so a plain `--expose-dockerhub` or `--expose-mcr` can cut another running session's pulls off halfway through. `--clear-persisted-exposures` removes them |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
-| `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
+| `--expose-github-creds` | flag | Forward the host's `GH_TOKEN` into the agent's environment, unchecked, for `gh` and the GitHub API. It is not forwarded otherwise. Mutually exclusive with `--expose-github-package-creds` |
+| `--expose-github-package-creds` | flag | For an agent that only needs to download packages from GHCR or other GitHub package feeds. Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` (read from `GH_TOKEN_PACKAGES`, which must be a `read:packages`-only classic PAT) into the agent's environment. Mutually exclusive with `--expose-github-creds` |
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
 | `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
 | `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
@@ -274,7 +301,7 @@ Code itself uses, so it keeps working out of the box:
 | `anthropic.com` | The Claude API (`api.`), login (`console.`), telemetry (`statsig.`) and MCP connectors configured on claude.ai (`mcp-proxy.`) — subdomains are included |
 | `platform.claude.com`, `claude.ai` | Login and account access |
 
-`--allow-domain`, `--expose-octopus`, `--expose-github` and `--expose-go` add to these:
+`--allow-domain`, `--expose-octopus`, `--expose-github`, `--expose-go`, `--expose-nuget`, `--expose-maven`, `--expose-feedz` and `--expose-terraform` add to these:
 
 ```bash
 ./claude.sh --allow-domain github.com
@@ -303,6 +330,7 @@ reprovision:
 | --- | --- | --- |
 | `--model NAME` | string | Override the model name (e.g. `gpt-oss:20b`) |
 | `--reasoning-effort VALUE` | enum | Set reasoning effort: `none`, `low`, `medium`, `high`, or `max` |
+| `--thinking VALUE` | enum | Set `capabilities.reasoning.defaultEffort` in settings.json to `low`, `medium`, `high`, or `xhigh`, creating the whole `capabilities.reasoning` object if it does not exist |
 | `--context-window-size INTEGER` | integer | Override the context window size |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
 | `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`qwen --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
@@ -319,9 +347,19 @@ reprovision:
 | `--expose-octopus` | flag | Let the agent reach `octopus.com` and `octopus.app` (which hosts Octopus Cloud instances) and their subdomains through the guest's proxy, for Octopus Deploy. They are not allowed otherwise |
 | `--expose-github` | flag | Let the agent reach `github.com`, `proxy.golang.org` and `sum.golang.org` and their subdomains through the guest's proxy, so the Go CLI can download modules. Note that this also lets the agent reach GitHub generally (including pushing with any token it has); they are not allowed otherwise |
 | `--expose-go` | flag | Let the agent reach `go.dev`, `golang.org`, `dl.google.com` and `storage.googleapis.com` and their subdomains through the guest's proxy, so Go distributions can be downloaded from the Go homepage. They are not allowed otherwise |
-| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL`, `OCTOPUS_SERVER_BASE64_LICENSE` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-nuget` | flag | Let the agent reach `api.nuget.org` and its subdomains through the guest's proxy, so NuGet packages can be restored from nuget.org. It is not allowed otherwise |
+| `--expose-maven` | flag | Let the agent reach `repo.maven.apache.org`, `repo1.maven.org`, `oss.sonatype.org`, `central.sonatype.com` and `jitpack.io` and their subdomains through the guest's proxy, so Maven artifacts can be resolved from Maven Central, Sonatype (including snapshots) and JitPack. They are not allowed otherwise |
+| `--expose-feedz` | flag | Let the agent reach `f.feedz.io` and its subdomains through the guest's proxy, so packages can be restored from Feedz.io feeds. It is not allowed otherwise |
+| `--expose-terraform` | flag | Let the agent reach `registry.terraform.io` and its subdomains through the guest's proxy, for the Terraform registry. It is not allowed otherwise |
+| `--persist-expose-<service>` | flag | One for each of `--expose-octopus`, `--expose-github`, `--expose-go`, `--expose-nuget`, `--expose-maven`, `--expose-feedz` and `--expose-terraform` (for example `--persist-expose-maven`). Does what the `--expose-` option does, and also saves its domains in the guest, so every later session allows them too. It is meant for concurrent access to the sandbox: sessions share one allowlist and one set of firewall rules, so a plain `--expose-` option can disable network access for another running session halfway through, whereas persisted domains stay in every session's allowlist |
+| `--clear-persisted-exposures` | flag | Remove every domain saved by a `--persist-expose-<service>` option. Applied before this session's own `--persist-expose-` options, so it can be combined with them |
+| `--persist-claude` | flag | Save the hostnames Claude Code needs (`anthropic.com`, `platform.claude.com`, `claude.ai`) in the guest, so every later session allows them too. It is for concurrent access: a session started by a script that doesn't allow them, such as `qwen.sh`, replaces the shared allowlist and would otherwise cut a running Claude session off. `--clear-persisted-exposures` removes them |
+| `--persist-expose-dockerhub`, `--persist-expose-mcr` | flag | Do what `--expose-dockerhub` and `--expose-mcr` do, and also save the registry in the guest, so every later session with external access disabled lets Docker reach it too. Like the domain options, they are for concurrent access: the last session to start sets which registries Docker may reach, so a plain `--expose-dockerhub` or `--expose-mcr` can cut another running session's pulls off halfway through. `--clear-persisted-exposures` removes them |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
-| `--expose-github-creds` | flag | Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` into the agent's environment. They are not forwarded otherwise |
+| `--expose-github-creds` | flag | Forward the host's `GH_TOKEN` into the agent's environment, unchecked, for `gh` and the GitHub API. It is not forwarded otherwise. Mutually exclusive with `--expose-github-package-creds` |
+| `--expose-github-package-creds` | flag | For an agent that only needs to download packages from GHCR or other GitHub package feeds. Forward `GITHUB_PACKAGE_READ` and `GH_TOKEN` (read from `GH_TOKEN_PACKAGES`, which must be a `read:packages`-only classic PAT) into the agent's environment. Mutually exclusive with `--expose-github-creds` |
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
 | `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
 | `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
@@ -538,7 +576,7 @@ Why this lets pushes through:
 - GHCR accepts pushes from any token with the `write:packages` scope. MCR's guarantee came from
   MCR refusing pushes; GHCR gives no such guarantee.
 - The proxy only sees which host each HTTPS connection is for. It can't tell a pull from a push.
-- `GH_TOKEN` is checked to be `read:packages` only (see
+- `GH_TOKEN_PACKAGES` is checked to be `read:packages` only (see
   [Host environment variables](#host-environment-variables)), so it can't push. But the agent
   can `docker login ghcr.io` with any other token it comes across, and push to that account.
   That includes an attacker's own token supplied in a prompt, which would let data be sent out
@@ -551,7 +589,7 @@ Use it only for sessions where that risk is acceptable. For public images, pulli
 
 Things to be aware of:
 
-- To pull private images, log in inside the session with
+- To pull private images, pass `--expose-github-package-creds` and log in inside the session with
   `printf '%s' "$GH_TOKEN" | docker login ghcr.io -u USER --password-stdin`.
 - As with MCR, this covers `dockerd` only, not kind's containerd; use `kind load docker-image`
   for kind.

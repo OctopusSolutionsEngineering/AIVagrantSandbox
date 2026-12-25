@@ -160,28 +160,52 @@ GHCR_FILTER = ['^ghcr[.]io$', '^pkg-containers[.]githubusercontent[.]com$'].free
 # Being in the guest is not the same as reaching the agent. The credentials are grouped
 # by the service they belong to, and a launcher forwards a group only for a session that
 # asked for it with --expose-creds GROUP, which the host scripts send for
-# --expose-GROUP-creds (--expose-octopus-creds and so on). A session that asks for none
-# gets none of them. ANTHROPIC_API_KEY is not in any group: claude-agent always needs it.
+# --expose-GROUP-creds (--expose-octopus-creds and so on), or --expose-octopus-license for
+# the octopus-license group. A session that asks for none gets none of them.
+# ANTHROPIC_API_KEY is not in any group: claude-agent always needs it.
+#
+# The "github" and "github-package" groups both end up as GH_TOKEN in the agent's
+# environment, but they are different credentials and are mutually exclusive (the
+# launchers refuse a session that asks for both):
+#  - "github" (--expose-github-creds) is the host's own GH_TOKEN, passed through as it is,
+#    for an agent that needs to use `gh` or the GitHub API.
+#  - "github-package" (--expose-github-package-creds) is for an agent that only needs to
+#    download packages from GHCR or another GitHub package feed. Its GH_TOKEN is read from
+#    GH_TOKEN_PACKAGES, not GH_TOKEN, and verify_gh_token_scopes insists it is a classic PAT
+#    with read:packages alone. It is kept in its own file so the two never overwrite each other.
+#
+# Each entry is a Struct: `name` is the variable the guest and the agent see, `source` the
+# variable read from the host, and `file` where the guest keeps it. The file name is derived
+# in one place so that the provisioner writing the file, the launcher sourcing it, and the
+# sandbox rule denying reads of it (the /etc/*.env glob) cannot drift apart.
+HostCredential = Struct.new(:name, :source, :file)
+
+def host_credential(name, source: name, file: "/etc/#{name.downcase}.env")
+  HostCredential.new(name, source, file).freeze
+end
+
 HOST_CREDENTIAL_GROUPS = {
-  "octopus"     => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_SERVER_BASE64_LICENSE OCTOPUS_CLI_SERVER],
-  "azure"       => %w[AZURE_STORAGE_ACCOUNT_KEY],
-  "github"      => %w[GITHUB_PACKAGE_READ GH_TOKEN],
-  "git-service" => %w[GIT_SERVICE_TOKEN],
-  "mailtrap"    => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD],
-  "dockerhub"   => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME],
+  "octopus"         => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_CLI_SERVER].map { |n| host_credential(n) },
+  "octopus-license" => %w[OCTOPUS_SERVER_BASE64_LICENSE].map { |n| host_credential(n) },
+  "azure"           => %w[AZURE_STORAGE_ACCOUNT_KEY].map { |n| host_credential(n) },
+  "github"          => [host_credential("GH_TOKEN")],
+  "github-package"  => [
+    host_credential("GITHUB_PACKAGE_READ"),
+    host_credential("GH_TOKEN", source: "GH_TOKEN_PACKAGES", file: "/etc/gh_token_packages.env"),
+  ],
+  "git-service"     => %w[GIT_SERVICE_TOKEN].map { |n| host_credential(n) },
+  "mailtrap"        => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD].map { |n| host_credential(n) },
+  "dockerhub"       => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME].map { |n| host_credential(n) },
 }.transform_values(&:freeze).freeze
+
+# Groups that may not be requested together, because they supply the same variable.
+EXCLUSIVE_CREDENTIAL_GROUPS = %w[github github-package].freeze
 
 OPTIONAL_HOST_CREDENTIALS = HOST_CREDENTIAL_GROUPS.values.flatten.freeze
 
-# One place to derive the file name from the variable name, so that the provisioner
-# writing the file, the launcher sourcing it, and the sandbox rule denying reads of it
-# cannot drift apart about where it lives.
-def credential_env_file(name)
-  "/etc/#{name.downcase}.env"
-end
-
-# GH_TOKEN reaches the agent's environment, where `gh` picks it up on its own, so whatever
-# the token can do the agent can do. It is meant only for pulling from ghcr.io, and the
+# The github-package group's GH_TOKEN reaches the agent's environment, where `gh` picks it
+# up on its own, so whatever the token can do the agent can do. It is meant only for pulling
+# from ghcr.io and other package feeds, and the
 # narrowest GitHub token that allows that is a classic PAT with the read:packages scope
 # alone. GitHub reports a classic token's scopes in the X-OAuth-Scopes response header, so
 # the token is checked against GitHub before it is pushed into the guest. Anything that
@@ -200,29 +224,29 @@ def verify_gh_token_scopes(token)
     http.request(request)
   end
 rescue StandardError => e
-  raise "AIVagrantSandbox: could not reach api.github.com to check GH_TOKEN's scopes " \
-        "(#{e.class}: #{e.message}). Unset GH_TOKEN to bring the box up without it."
+  raise "AIVagrantSandbox: could not reach api.github.com to check GH_TOKEN_PACKAGES's scopes " \
+        "(#{e.class}: #{e.message}). Unset GH_TOKEN_PACKAGES to bring the box up without it."
 else
   unless response.is_a?(Net::HTTPSuccess)
-    raise "AIVagrantSandbox: GitHub rejected GH_TOKEN (HTTP #{response.code}), so its scopes " \
+    raise "AIVagrantSandbox: GitHub rejected GH_TOKEN_PACKAGES (HTTP #{response.code}), so its scopes " \
           "cannot be checked. Replace it, or unset it to bring the box up without it."
   end
 
   header = response["x-oauth-scopes"]
   if header.nil?
-    raise "AIVagrantSandbox: GitHub reported no scopes for GH_TOKEN, so it is not a classic " \
+    raise "AIVagrantSandbox: GitHub reported no scopes for GH_TOKEN_PACKAGES, so it is not a classic " \
           "personal access token and cannot be confirmed to be limited to " \
           "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}. Use a classic PAT with only that scope, or " \
-          "unset GH_TOKEN."
+          "unset GH_TOKEN_PACKAGES."
   end
 
   scopes = header.split(",").map(&:strip).reject(&:empty?).sort
   return if scopes == GH_TOKEN_ALLOWED_SCOPES.sort
 
-  raise "AIVagrantSandbox: GH_TOKEN has the scopes [#{scopes.join(', ')}], but only " \
+  raise "AIVagrantSandbox: GH_TOKEN_PACKAGES has the scopes [#{scopes.join(', ')}], but only " \
         "[#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}] is allowed, since the agent can use " \
         "everything the token grants. Create a classic PAT with only " \
-        "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}, or unset GH_TOKEN."
+        "#{GH_TOKEN_ALLOWED_SCOPES.join(', ')}, or unset GH_TOKEN_PACKAGES."
 end
 
 # Every agent is started the same way — check --dir, collect whichever credentials the
@@ -307,6 +331,7 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
     rel=
     known_groups=" #{groups.join(" ")} "
     exposed_groups=()
+    exclusive_groups=" #{EXCLUSIVE_CREDENTIAL_GROUPS.join(" ")} "
 
     while [ "$#" -gt 0 ]; do
       case $1 in
@@ -334,6 +359,16 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
           if [[ $known_groups != *" $2 "* ]]; then
             echo "#{name}: unknown credential group '$2' (known:$known_groups)" >&2
             exit 2
+          fi
+          # Mutually exclusive groups supply the same variable, so asking for more than one
+          # of them is refused rather than left to whichever is read last.
+          if [[ $exclusive_groups == *" $2 "* ]]; then
+            for other in ${exposed_groups[@]+"${exposed_groups[@]}"}; do
+              if [[ $other != "$2" && $exclusive_groups == *" $other "* ]]; then
+                echo "#{name}: credential groups '$other' and '$2' are mutually exclusive" >&2
+                exit 2
+              fi
+            done
           fi
           exposed_groups+=("$2")
           shift 2
@@ -520,21 +555,24 @@ Vagrant.configure("2") do |config|
   # Reported rather than raised, for the reason given at OPTIONAL_HOST_CREDENTIALS. Each
   # value is read once, here, so the script generated below is built from one snapshot of
   # the host environment instead of consulting it again further down.
-  optional_credentials = OPTIONAL_HOST_CREDENTIALS.map do |name|
-    value = ENV[name]
+  optional_credentials = OPTIONAL_HOST_CREDENTIALS.map do |cred|
+    value = ENV[cred.source]
     if value.nil? || value.empty?
-      warn "#{name} is not set on the host, so the guest will not receive it. " \
+      received = cred.source == cred.name ? "it" : cred.name
+      warn "#{cred.source} is not set on the host, so the guest will not receive #{received}. " \
            "Export it before running vagrant up if the agent needs it."
       nil
     else
-      [name, value]
+      [cred, value]
     end
   end.compact
 
   # Checked only by the commands that push credentials into the guest, for the same reason
   # as the HOST_CODE_DIR check above: halt, destroy and status must keep working, and have
   # no reason to call GitHub.
-  gh_token = optional_credentials.to_h["GH_TOKEN"]
+  # Only the package token is checked: it is the one meant to be limited to read:packages.
+  # The "github" group's GH_TOKEN is the user's own, deliberately broad.
+  gh_token = optional_credentials.find { |cred, _| cred.source == "GH_TOKEN_PACKAGES" }&.last
   if gh_token && %w[up reload provision resume].include?(ARGV.first)
     verify_gh_token_scopes(gh_token)
   end
@@ -543,7 +581,7 @@ Vagrant.configure("2") do |config|
   # cannot arrive in the guest as shell syntax instead of as the key. ANTHROPIC_API_KEY
   # gets the same treatment, in its own file.
   write_credentials = [["ANTHROPIC_API_KEY", anthropic_api_key, "/etc/anthropic_api_key.env"]]
-    .concat(optional_credentials.map { |name, value| [name, value, credential_env_file(name)] })
+    .concat(optional_credentials.map { |cred, value| [cred.name, value, cred.file] })
     .map do |name, value, file|
       line = "export #{name}=#{Shellwords.escape(value)}"
       "install -o root -g root -m 600 /dev/null #{file}\n" \
@@ -569,17 +607,17 @@ Vagrant.configure("2") do |config|
   # than keeping it. It does say so, though — a guest still running on a credential the
   # host no longer has is worth hearing about.
   report_stale_credentials =
-    (OPTIONAL_HOST_CREDENTIALS - optional_credentials.map(&:first)).map do |name|
-      file = credential_env_file(name)
+    (OPTIONAL_HOST_CREDENTIALS - optional_credentials.map(&:first)).map do |cred|
+      file = cred.file
       "    if [ -e #{file} ]; then\n" \
-      "      echo \"#{name} is unset on the host, but #{file} from an earlier provision " \
+      "      echo \"#{cred.source} is unset on the host, but #{file} from an earlier provision " \
       "is still in place and will still be used; delete it in the guest to revoke it.\" >&2\n" \
       "    fi\n"
     end.join
 
   optional_credential_triples =
     HOST_CREDENTIAL_GROUPS.flat_map do |group, names|
-      names.map { |name| [group, name, credential_env_file(name)] }
+      names.map { |cred| [group, cred.name, cred.file] }
     end
 
   # ANTHROPIC_API_KEY is deliberately absent from qwen-agent's set: Qwen has no use for
@@ -762,6 +800,10 @@ PROFILE
 
     install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 #{AGENT_HOME}/.m2
 
+    install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 #{AGENT_HOME}/go #{AGENT_HOME}/go/pkg #{AGENT_HOME}/go/pkg/mod
+    install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 700 #{AGENT_HOME}/.cache
+    install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 #{AGENT_HOME}/.cache/go-build
+
     install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 755 /etc/octopus #{AGENT_HOME}/.octopus
 
     for skel in /etc/skel/.[!.]*; do
@@ -799,6 +841,10 @@ PROFILE
     # ~/.dotnet is where the .NET CLI records its first-run state and installs global
     # tools, ~/.nuget/packages is NuGet's package folder, and ~/.local/share/NuGet
     # holds its HTTP and plugin caches: without them `dotnet restore` cannot run.
+    # ~/go is Go's GOPATH: its pkg/mod is the module cache, which is also where Go
+    # unpacks a newer toolchain that a go.mod's `go` or `toolchain` line asks for
+    # (GOTOOLCHAIN=auto), so without it `go` fails to fetch modules or the toolchain.
+    # ~/.cache/go-build is Go's build cache, without which `go build` cannot run.
     # ~/.octopus and /etc/octopus are the agent-owned directories created above for
     # Octopus tooling and its configuration.
     #
@@ -858,6 +904,8 @@ PROFILE
         "#{AGENT_HOME}/.dotnet",
         "#{AGENT_HOME}/.nuget",
         "#{AGENT_HOME}/.local/share/NuGet",
+        "#{AGENT_HOME}/go",
+        "#{AGENT_HOME}/.cache/go-build",
         "#{AGENT_HOME}/.octopus",
         "/etc/octopus"
       ]
@@ -1877,11 +1925,24 @@ fwdchain=AGENT_NO_EXTERNAL_FWD
 dnschain=AGENT_NO_EXTERNAL_DNS
 nfttable=agent_egress
 
+# Domains kept between sessions by --persist-domain, one per line. Root-owned, like the
+# rest of /etc/agent-proxy, so the agent cannot add to it. Every session adds them to its
+# allowlist, whatever flags it was given, until --clear-persisted-domains empties the file.
+# This is what allows concurrent access to the sandbox: the allowlist is rewritten by
+# whichever session starts last, so a session given only --allow-domain can disable
+# network access for another one halfway through by replacing the list under it. Domains
+# in this file are added to every session's list, so a replacement keeps them.
+persist_file=/etc/agent-proxy/persisted-domains
+# The same for the Docker registries --expose-dockerhub and --expose-mcr let dockerd reach,
+# by name (dockerhub, mcr), one per line. Applied only to a session with external access
+# disabled, the only kind where dockerd is shut in.
+persist_docker_file=/etc/agent-proxy/persisted-docker
+
 # At least two labels, so a stray "com" cannot allow a whole top-level domain.
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 
 usage() {
-  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--allow-cidr CIDR[,CIDR...]]... [--expose-creds GROUP]..." \\
+  echo "usage: agent-session [--disable-external-access] [--expose-dockerhub] [--expose-mcr] [--expose-ghcr] [--allow-domain DOMAIN[,DOMAIN...]]... [--persist-domain DOMAIN[,DOMAIN...]]... [--clear-persisted-domains] [--persist-docker dockerhub|mcr]... [--clear-persisted-docker] [--allow-cidr CIDR[,CIDR...]]... [--expose-creds GROUP]..." \\
        "-- claude-agent|qwen-agent [ARGS...]" >&2
   exit 2
 }
@@ -1891,6 +1952,12 @@ expose_dockerhub=0
 expose_mcr=0
 expose_ghcr=0
 domains=()
+# The --persist-domain ones, which are also in domains for this session, and whether
+# --clear-persisted-domains was given.
+persist_domains=()
+clear_persisted=0
+persist_docker=()
+clear_persisted_docker=0
 # Address ranges let through the firewall, in normalised form, split by family because
 # iptables and ip6tables each take only their own.
 cidrs4=()
@@ -1926,8 +1993,25 @@ while [ "$#" -gt 0 ]; do
       cred_groups+=("$2")
       shift 2
       ;;
-    --allow-domain)
+    --clear-persisted-domains)
+      clear_persisted=1
+      shift
+      ;;
+    --clear-persisted-docker)
+      clear_persisted_docker=1
+      shift
+      ;;
+    --persist-docker)
       [ "$#" -ge 2 ] || usage
+      case $2 in
+        dockerhub|mcr) persist_docker+=("$2") ;;
+        *) echo "agent-session: '$2' is not a Docker registry that can be persisted (dockerhub or mcr), refusing to start" >&2; exit 2 ;;
+      esac
+      shift 2
+      ;;
+    --allow-domain | --persist-domain)
+      [ "$#" -ge 2 ] || usage
+      flag=$1
       IFS=, read -r -a parts <<< "$2"
       for domain in "${parts[@]}"; do
         # Lower-cased, and a leading "*." or "." or trailing "." dropped: every entry
@@ -1942,6 +2026,7 @@ while [ "$#" -gt 0 ]; do
           exit 2
         fi
         domains+=("$domain")
+        [ "$flag" != --persist-domain ] || persist_domains+=("$domain")
       done
       shift 2
       ;;
@@ -1986,6 +2071,53 @@ case $1 in
   *) echo "agent-session: unknown agent launcher '$1'" >&2; exit 2 ;;
 esac
 shift
+
+# Updates the persisted list, then adds it to this session's domains. Clearing comes first,
+# so a session given both starts from an empty list and keeps only its own --persist-domain
+# ones. The file is replaced by a rename, so a concurrent session never reads half of it.
+# Entries are checked again on the way out, though only root can write the file.
+apply_persisted_domains() {
+  if [ "$clear_persisted" = 1 ]; then
+    rm -f "$persist_file"
+  fi
+  if [ "${#persist_domains[@]}" -gt 0 ]; then
+    { cat "$persist_file" 2>/dev/null || true; printf '%s\n' "${persist_domains[@]}"; } \\
+      | sort -u > "$persist_file.new"
+    chmod 644 "$persist_file.new"
+    mv -f "$persist_file.new" "$persist_file"
+  fi
+  if [ -s "$persist_file" ]; then
+    while IFS= read -r domain; do
+      [ -n "$domain" ] || continue
+      if ! [[ $domain =~ $domain_re ]]; then
+        echo "agent-session: ignoring '$domain' in $persist_file, which is not a domain name" >&2
+        continue
+      fi
+      domains+=("$domain")
+    done < "$persist_file"
+  fi
+}
+
+# The same for the persisted Docker registries: updated, then switched on for this session.
+apply_persisted_docker() {
+  if [ "$clear_persisted_docker" = 1 ]; then
+    rm -f "$persist_docker_file"
+  fi
+  if [ "${#persist_docker[@]}" -gt 0 ]; then
+    { cat "$persist_docker_file" 2>/dev/null || true; printf '%s\n' "${persist_docker[@]}"; } \\
+      | sort -u > "$persist_docker_file.new"
+    chmod 644 "$persist_docker_file.new"
+    mv -f "$persist_docker_file.new" "$persist_docker_file"
+  fi
+  if [ -s "$persist_docker_file" ]; then
+    while IFS= read -r registry; do
+      case $registry in
+        dockerhub) expose_dockerhub=1 ;;
+        mcr) expose_mcr=1 ;;
+      esac
+    done < "$persist_docker_file"
+  fi
+}
 
 start_proxy() {
   if [ "${#domains[@]}" -gt 0 ]; then
@@ -2119,6 +2251,23 @@ NFT
   # Names resolved before the rules went in would otherwise still be answered from cache.
   resolvectl flush-caches 2>/dev/null || true
 }
+
+apply_persisted_domains
+apply_persisted_docker
+
+# Says what is being kept from earlier sessions, since nothing else on the host shows it:
+# a persisted exposure applies without a flag. After the updates above, so it is what this
+# session actually has. On stderr so it cannot mix into a --prompt run's output, which
+# is read from stdout. Nothing is printed when nothing is persisted.
+persisted_domains=
+[ ! -s "$persist_file" ] || persisted_domains=$(tr '\\n' ' ' < "$persist_file")
+persisted_docker=
+[ ! -s "$persist_docker_file" ] || persisted_docker=$(tr '\\n' ' ' < "$persist_docker_file")
+if [ -n "$persisted_domains$persisted_docker" ]; then
+  echo "Persisted exposures from earlier sessions (--clear-persisted-exposures removes them):" >&2
+  [ -z "$persisted_domains" ] || echo "  Domains: ${persisted_domains% }" >&2
+  [ -z "$persisted_docker" ] || echo "  Docker registries: ${persisted_docker% }" >&2
+fi
 
 if [ "$disable_external_access" = 1 ] || [ "${#domains[@]}" -gt 0 ]; then
   start_proxy
@@ -2451,6 +2600,91 @@ UNIT
       exit 1
     fi
     echo "cron-deny: cron is denied to #{AGENT_USER} (/etc/cron.allow: $(paste -sd, /etc/cron.allow))"
+  SHELL
+
+  # Cleans out /tmp when the disk is filling up. /tmp is on the root filesystem, builds and
+  # test runs leave a lot in it, and Ubuntu only removes what is 30 days old. A timer checks
+  # every five minutes; below the threshold nothing is touched. Above it, the oldest files
+  # go first, and it stops as soon as usage is back under the threshold. Nothing newer than
+  # an hour is ever removed, so work in progress is mostly safe even when something other
+  # than /tmp is what fills the disk.
+  #
+  # The deleting is left to systemd-tmpfiles because this is root removing files from a
+  # directory the agent writes to: it does not follow symlinks, so the agent cannot swap
+  # one in to have root delete something elsewhere, and it skips sockets that are in use.
+  config.vm.provision "tmp-cleaner",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    cat > /usr/local/sbin/tmp-cleaner <<'SCRIPT'
+#!/bin/bash
+# Written by the tmp-cleaner provisioner; run by tmp-cleaner.timer.
+set -euo pipefail
+
+# Percentage of the filesystem's space, or of its inodes, at which cleaning starts.
+threshold=85
+
+usage() {
+  df --output=pcent,ipcent /tmp | awk 'NR == 2 { s = $1 + 0; i = $2 + 0; print (s > i ? s : i) }'
+}
+
+before=$(usage)
+[ "$before" -ge "$threshold" ] || exit 0
+
+for age in 7d 1d 6h 1h; do
+  # The x and X lines spare the private /tmp of running services, and the X11 and similar
+  # socket directories, as Ubuntu's own rules do. %b is the current boot ID.
+  systemd-tmpfiles --clean - <<RULES || echo "some files older than $age could not be removed" >&2
+e /tmp - - - $age
+x /tmp/systemd-private-%b-*
+X /tmp/systemd-private-%b-*/tmp
+x /tmp/.*-unix
+RULES
+  now=$(usage)
+  echo "removed files older than $age from /tmp: usage was $before%, now $now%"
+  [ "$now" -ge "$threshold" ] || exit 0
+done
+
+echo "usage is still $now% after cleaning /tmp; something else is filling the disk" >&2
+SCRIPT
+    chown root:root /usr/local/sbin/tmp-cleaner
+    chmod 755 /usr/local/sbin/tmp-cleaner
+
+    # No PrivateTmp here: the service has to see the real /tmp.
+    cat > /etc/systemd/system/tmp-cleaner.service <<'UNIT'
+[Unit]
+Description=Clean out /tmp when the disk is getting full
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tmp-cleaner
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateNetwork=yes
+UNIT
+
+    cat > /etc/systemd/system/tmp-cleaner.timer <<'UNIT'
+[Unit]
+Description=Check every five minutes whether /tmp needs cleaning out
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+    chmod 644 /etc/systemd/system/tmp-cleaner.service /etc/systemd/system/tmp-cleaner.timer
+    systemctl daemon-reload
+    systemctl enable tmp-cleaner.timer
+    systemctl restart tmp-cleaner.timer
   SHELL
 
   # The agent's own settings and briefing files are root:root 0444, but they sit in
