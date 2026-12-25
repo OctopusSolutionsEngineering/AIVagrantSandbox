@@ -484,11 +484,19 @@ if [ "$resume" = 1 ]; then
     agent_args="$agent_args --resume"
   fi
 fi
+# The prompt and the appended system prompt are free text, so they travel base64-encoded
+# and are decoded by the guest shell. printf %q is not safe for them: bash 3.2 (macOS's
+# /bin/bash) quotes a multibyte character by putting a backslash before each of its
+# bytes, which leaves the command string invalid UTF-8 and makes vagrant's option parser
+# fail with "invalid byte sequence in UTF-8" before the session even starts.
+guest_text() {
+  printf '"$(echo %s | base64 -d)"' "$(printf '%s' "$1" | base64 | tr -d '\n')"
+}
 if [ "$have_prompt" = 1 ]; then
-  agent_args="$agent_args -p $(printf '%q' "$prompt")"
+  agent_args="$agent_args -p $(guest_text "$prompt")"
 fi
 if [ "$have_append_system_prompt" = 1 ]; then
-  agent_args="$agent_args --append-system-prompt $(printf '%q' "$append_system_prompt")"
+  agent_args="$agent_args --append-system-prompt $(guest_text "$append_system_prompt")"
 fi
 # A new session is given its ID up front (`claude --session-id`), so it is known exactly.
 # A resumed one keeps the ID it already had, which the host cannot know when --resume was
