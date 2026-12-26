@@ -9,6 +9,7 @@ model=
 context_window_size=
 reasoning_effort=
 thinking=
+disable_parallel_tool_calls=0
 ollama_host=
 enable_external_access=0
 
@@ -328,6 +329,10 @@ while [ $# -gt 0 ]; do
            shift
          fi
           ;;
+      --disable-parallel-tool-calls)
+         disable_parallel_tool_calls=1
+         shift
+          ;;
       --expose-ollama)
          expose_ollama=1
          shift
@@ -372,7 +377,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --thinking VALUE, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-npm, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-npm, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --thinking VALUE, --disable-parallel-tool-calls, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-npm, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-npm, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
@@ -537,7 +542,7 @@ fi
 # install from replacing it. When the flag is set it is cleared just for the install and
 # put back whether or not the install worked; failing to put it back is an error, since
 # the agent could then replace the file. When it is not set, nothing changes.
-if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" ] || [ -n "$thinking" ] || [ -n "$ollama_host" ]; then
+if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" ] || [ -n "$thinking" ] || [ "$disable_parallel_tool_calls" = 1 ] || [ -n "$ollama_host" ]; then
   case $ollama_host in
      ''|*://*) base_url=$ollama_host ;;
      *)        base_url="http://$ollama_host:11434/v1" ;;
@@ -546,10 +551,12 @@ if [ -n "$model" ] || [ -n "$context_window_size" ] || [ -n "$reasoning_effort" 
   settings=/home/claude/.qwen/settings.json
   # jq's --argjson needs valid JSON; null is what the filter treats as "not given".
   context_window_json=${context_window_size:-null}
-  filter='(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end) | (if $t == "" then . else .modelProviders.openai[0].capabilities.reasoning |= ((. // {}) | .profile //= "openai-effort" | .efforts //= ["low", "medium", "high", "xhigh"] | .defaultEffort = $t) end)'
+  no_parallel_json=false
+  [ "$disable_parallel_tool_calls" = 1 ] && no_parallel_json=true
+  filter='(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $p then .modelProviders.openai[0].generationConfig.extra_body.parallel_tool_calls = false else . end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end) | (if $t == "" then . else .modelProviders.openai[0].capabilities.reasoning |= ((. // {}) | .profile //= "openai-effort" | .efforts //= ["low", "medium", "high", "xhigh"] | .defaultEffort = $t) end)'
 
   echo "Updating $settings in the guest ..."
-  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_json' --arg m '$model' --arg r '$reasoning_effort' --arg t '$thinking' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
+  vagrant ssh -c "sudo -u claude jq --argjson c '$context_window_json' --argjson p '$no_parallel_json' --arg m '$model' --arg r '$reasoning_effort' --arg t '$thinking' --arg u '$base_url' '$filter' $settings > /home/vagrant/qwen-settings.json \
      && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then \
           sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=\$?; \
             sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ \$s = 0 ]; }; \
