@@ -282,7 +282,7 @@ while ($i -lt $args.Count) {
          continue
      }
      if (@('--expose-npm', '--persist-expose-npm') -contains $arg) {
-         Add-ExposedDomains $arg @('registry.npmjs.org')
+         Add-ExposedDomains $arg @('registry.npmjs.org', 'registry.yarnpkg.com')
          $i += 1
          continue
      }

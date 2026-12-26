@@ -287,7 +287,7 @@ while [ $# -gt 0 ]; do
          shift
           ;;
       --expose-npm | --persist-expose-npm)
-         add_exposed_domains "$1" registry.npmjs.org
+         add_exposed_domains "$1" registry.npmjs.org registry.yarnpkg.com
          shift
           ;;
       --expose-maven | --persist-expose-maven)
