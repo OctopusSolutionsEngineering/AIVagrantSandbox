@@ -344,6 +344,7 @@ reprovision:
 | `--enable-parallel-tool-calls` | flag | Set `generationConfig.extra_body.parallel_tool_calls` to `true` in settings.json, undoing `--disable-parallel-tool-calls`. It also stays in effect for later sessions |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
 | `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`qwen --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
+| `--prompt TEXT`, `-p TEXT` | string | Run `TEXT` non-interactively (`qwen -p`), print the result and exit |
 | `--append-system-prompt TEXT` | string | Add `TEXT` to the end of QWEN's system prompt for this session (`qwen --append-system-prompt`), in interactive sessions and `--prompt` runs alike |
 | `--capture-session` | flag | When QWEN exits, save the session's ID to `session.json` in the directory the script was called from, as `{"session": {"id": "<id>"}}`, ready for `--resume`. Not written if the session saved nothing (for example, it was closed before the first message) |
 | `--capture-output` | flag | With `--prompt`, save the run's final output (the text of QWEN's last reply, without its thinking or tool calls) to `output.txt` in the directory the script was called from. Works with or without `--stream`; not written if the run failed |
