@@ -8,7 +8,7 @@ if (-not $env:VAGRANT_DOTFILE_PATH) { $env:VAGRANT_DOTFILE_PATH = Join-Path $HOM
 $model = ''
 $reasoningEffort = ''
 $thinking = ''
-$disableParallelToolCalls = $false
+$parallelToolCalls = ''
 $contextWindowSize = ''
 $ollamaHost = ''
 $enableExternalAccess = $false
@@ -333,8 +333,13 @@ while ($i -lt $args.Count) {
          }
          continue
      }
-     if ($arg -eq '--disable-parallel-tool-calls') {
-         $disableParallelToolCalls = $true
+     if ($arg -eq '--disable-parallel-tool-calls' -or $arg -eq '--enable-parallel-tool-calls') {
+         $value = if ($arg -eq '--enable-parallel-tool-calls') { 'true' } else { 'false' }
+         if ($parallelToolCalls -ne '' -and $parallelToolCalls -ne $value) {
+             [Console]::Error.WriteLine('qwen.ps1: --disable-parallel-tool-calls and --enable-parallel-tool-calls are mutually exclusive')
+             exit 1
+         }
+         $parallelToolCalls = $value
          $i += 1
          continue
      }
@@ -399,7 +404,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --thinking VALUE, --context-window-size INTEGER, --disable-parallel-tool-calls, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-npm, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-npm, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --thinking VALUE, --context-window-size INTEGER, --disable-parallel-tool-calls, --enable-parallel-tool-calls, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-npm, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-npm, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
@@ -578,20 +583,20 @@ elseif ($captureOutput) {
 # install from replacing it. When the flag is set it is cleared just for the install and
 # put back whether or not the install worked; failing to put it back is an error, since
 # the agent could then replace the file. When it is not set, nothing changes. See qwen.sh.
-if ($model -ne '' -or $reasoningEffort -ne '' -or $thinking -ne '' -or $contextWindowSize -ne '' -or $disableParallelToolCalls -or $ollamaHost -ne '') {
+if ($model -ne '' -or $reasoningEffort -ne '' -or $thinking -ne '' -or $contextWindowSize -ne '' -or $parallelToolCalls -ne '' -or $ollamaHost -ne '') {
      $baseUrl =
         if ($ollamaHost -eq '' -or $ollamaHost -match '://') { $ollamaHost }
         else { "http://${ollamaHost}:11434/v1" }
 
      $settings = '/home/claude/.qwen/settings.json'
       # Single-quoted so that PowerShell leaves jq's $c, $p, $m, $r, $t, and $u alone.
-      $filter = '(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $p then .modelProviders.openai[0].generationConfig.extra_body.parallel_tool_calls = false else . end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end) | (if $t == "" then . else .modelProviders.openai[0].capabilities.reasoning |= ((. // {}) | .profile //= "openai-effort" | .efforts //= ["low", "medium", "high", "xhigh"] | .defaultEffort = $t) end)'
+      $filter = '(if $c == null then . else .modelProviders.openai[0].generationConfig.contextWindowSize = $c end) | (if $p == null then . else .modelProviders.openai[0].generationConfig.extra_body.parallel_tool_calls = $p end) | (if $m == "" then . else .model.name = $m | .modelProviders.openai[0].id = $m end) | (if $r == "" then . else .modelProviders.openai[0].options.reasoning_effort = $r end) | (if $u == "" then . else .security.auth.baseUrl = $u | .modelProviders.openai[0].baseUrl = $u end) | (if $t == "" then . else .modelProviders.openai[0].capabilities.reasoning |= ((. // {}) | .profile //= "openai-effort" | .efforts //= ["low", "medium", "high", "xhigh"] | .defaultEffort = $t) end)'
 
     # jq's --argjson needs valid JSON; null is what the filter treats as "not given".
     $contextWindowJson = if ($contextWindowSize -ne '') { $contextWindowSize } else { 'null' }
-    $noParallelJson = if ($disableParallelToolCalls) { 'true' } else { 'false' }
+    $parallelJson = if ($parallelToolCalls -ne '') { $parallelToolCalls } else { 'null' }
     Write-Host "Updating $settings in the guest ..."
-    vagrant ssh -c "sudo -u claude jq --argjson c '$contextWindowJson' --argjson p '$noParallelJson' --arg m '$model' --arg r '$reasoningEffort' --arg t '$thinking' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=`$?; sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ `$s = 0 ]; }; else sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; fi && rm -f /home/vagrant/qwen-settings.json"
+    vagrant ssh -c "sudo -u claude jq --argjson c '$contextWindowJson' --argjson p '$parallelJson' --arg m '$model' --arg r '$reasoningEffort' --arg t '$thinking' --arg u '$baseUrl' '$filter' $settings > /home/vagrant/qwen-settings.json && if sudo lsattr $settings 2>/dev/null | grep -q '^[^ ]*i'; then sudo chattr -i $settings && { sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; s=`$?; sudo chattr +i $settings || { echo 'could not make $settings immutable again' >&2; s=1; }; [ `$s = 0 ]; }; else sudo install -o root -g root -m 444 /home/vagrant/qwen-settings.json $settings; fi && rm -f /home/vagrant/qwen-settings.json"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

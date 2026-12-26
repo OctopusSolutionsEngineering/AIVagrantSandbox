@@ -340,7 +340,8 @@ reprovision:
 | `--reasoning-effort VALUE` | enum | Set reasoning effort: `none`, `low`, `medium`, `high`, or `max` |
 | `--thinking VALUE` | enum | Set `capabilities.reasoning.defaultEffort` in settings.json to `low`, `medium`, `high`, or `xhigh`, creating the whole `capabilities.reasoning` object if it does not exist |
 | `--context-window-size INTEGER` | integer | Override the context window size |
-| `--disable-parallel-tool-calls` | flag | Set `generationConfig.extra_body.parallel_tool_calls` to `false` in settings.json, asking the model server to make at most one tool call per response. Like the other settings overrides, it stays in effect for later sessions |
+| `--disable-parallel-tool-calls` | flag | Set `generationConfig.extra_body.parallel_tool_calls` to `false` in settings.json, asking the model server to make at most one tool call per response. Like the other settings overrides, it stays in effect for later sessions, until `--enable-parallel-tool-calls` is passed. Mutually exclusive with `--enable-parallel-tool-calls` |
+| `--enable-parallel-tool-calls` | flag | Set `generationConfig.extra_body.parallel_tool_calls` to `true` in settings.json, undoing `--disable-parallel-tool-calls`. It also stays in effect for later sessions |
 | `--ollama-host HOST` | string | Override the Ollama server (default from settings.json) |
 | `--resume [SESSION]`, `-r [SESSION]` | string, optional | Resume an earlier conversation (`qwen --resume`): the given session ID, or without one, pick from the project's past sessions (interactive sessions only; with `--prompt` the ID is required) |
 | `--append-system-prompt TEXT` | string | Add `TEXT` to the end of QWEN's system prompt for this session (`qwen --append-system-prompt`), in interactive sessions and `--prompt` runs alike |
