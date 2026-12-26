@@ -281,6 +281,11 @@ while ($i -lt $args.Count) {
          $i += 1
          continue
      }
+     if (@('--expose-npm', '--persist-expose-npm') -contains $arg) {
+         Add-ExposedDomains $arg @('registry.npmjs.org')
+         $i += 1
+         continue
+     }
      if (@('--expose-maven', '--persist-expose-maven') -contains $arg) {
          Add-ExposedDomains $arg @('repo.maven.apache.org', 'repo1.maven.org', 'oss.sonatype.org', 'central.sonatype.com', 'jitpack.io')
          $i += 1
@@ -388,7 +393,7 @@ while ($i -lt $args.Count) {
          $i += 2
      }
      else {
-         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --thinking VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
+         [Console]::Error.WriteLine("qwen.ps1: unknown argument: $arg (expected --model NAME, --reasoning-effort VALUE, --thinking VALUE, --context-window-size INTEGER, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-npm, --expose-maven, --expose-feedz, --expose-terraform, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-npm, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)")
          exit 1
      }
 }
