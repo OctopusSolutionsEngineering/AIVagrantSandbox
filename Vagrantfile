@@ -178,14 +178,22 @@ GHCR_FILTER = ['^ghcr[.]io$', '^pkg-containers[.]githubusercontent[.]com$'].free
 # variable read from the host, and `file` where the guest keeps it. The file name is derived
 # in one place so that the provisioner writing the file, the launcher sourcing it, and the
 # sandbox rule denying reads of it (the /etc/*.env glob) cannot drift apart.
-HostCredential = Struct.new(:name, :source, :file)
+#
+# `unless_set` makes a credential a fallback: it lists variables that, if any of them is
+# forwarded to a session, keep this one out of it. The launcher decides that when the
+# session starts, from what it is really forwarding, and goes through a group in order, so
+# a fallback must come after the variables it names.
+HostCredential = Struct.new(:name, :source, :file, :unless_set)
 
-def host_credential(name, source: name, file: "/etc/#{name.downcase}.env")
-  HostCredential.new(name, source, file).freeze
+def host_credential(name, source: name, file: "/etc/#{name.downcase}.env", unless_set: [])
+  HostCredential.new(name, source, file, unless_set).freeze
 end
 
 HOST_CREDENTIAL_GROUPS = {
-  "octopus"         => %w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_CLI_SERVER].map { |n| host_credential(n) },
+  "octopus"         => [
+    *%w[OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY OCTOPUS_CLI_SERVER].map { |n| host_credential(n) },
+    host_credential("OCTOPUS_CLI_API_KEY", unless_set: %w[OCTOPUS_API_KEY OCTOPUS_APIKEY]),
+  ],
   "octopus-license" => %w[OCTOPUS_SERVER_BASE64_LICENSE].map { |n| host_credential(n) },
   "azure"           => %w[AZURE_STORAGE_ACCOUNT_KEY].map { |n| host_credential(n) },
   "github"          => [host_credential("GH_TOKEN")],
@@ -260,8 +268,9 @@ end
 # from the `bash -lc` below however the PATH was set up.
 #
 # `required_credentials` are sourced unconditionally and their absence is fatal;
-# `optional_credentials` are [group, name, file] triples, forwarded only when the launcher
-# is given --expose-creds GROUP for their group, and then only when present.
+# `optional_credentials` are [group, name, file, unless_set] entries, forwarded only when the
+# launcher is given --expose-creds GROUP for their group, and then only when present and
+# when none of the variables in unless_set has been forwarded.
 #
 # `fixed_env` is plain NAME=value settings, not secrets, that are always set for the agent.
 # They are exported the same way as the credentials, so they are in place before the
@@ -276,22 +285,34 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
     if optional_credentials.empty?
       ""
     else
-      triples = optional_credentials.map { |group, var, file| "#{group}:#{var}:#{file}" }.join(" ")
+      entries = optional_credentials.map { |group, var, file, unless_set|
+        "#{group}:#{var}:#{file}:#{unless_set.join(",")}"
+      }.join(" ")
       <<~OPTIONAL
-        # The optional credentials, as group:name:file triples so this script never has to
-        # re-derive one from another. Only the groups the session asked for with
+        # The optional credentials, as group:name:file:unless_set entries so this script never
+        # has to re-derive one from another. Only the groups the session asked for with
         # --expose-creds are forwarded. Within those, whatever the host provided is
         # forwarded and whatever it did not is passed over, which is why the file is tested
-        # rather than assumed.
-        for entry in #{triples}; do
+        # rather than assumed. unless_set is a comma-separated list, usually empty, of
+        # variables that keep this one from being forwarded if any of them has been.
+        forwarded=" "
+        for entry in #{entries}; do
           group=${entry%%:*}
           rest=${entry#*:}
           var=${rest%%:*}
-          file=${rest#*:}
+          rest=${rest#*:}
+          file=${rest%%:*}
+          unless_set=${rest#*:}
           [[ " ${exposed_groups[*]-} " == *" $group "* ]] || continue
           [ -r "$file" ] || continue
+          for other in ${unless_set//,/ }; do
+            if [[ $forwarded == *" $other "* ]]; then
+              continue 2
+            fi
+          done
           . "$file"
           agent_env+=("$var=${!var-}")
+          forwarded+="$var "
         done
       OPTIONAL
     end
@@ -615,9 +636,9 @@ Vagrant.configure("2") do |config|
       "    fi\n"
     end.join
 
-  optional_credential_triples =
+  optional_credential_entries =
     HOST_CREDENTIAL_GROUPS.flat_map do |group, names|
-      names.map { |cred| [group, cred.name, cred.file] }
+      names.map { |cred| [group, cred.name, cred.file, cred.unless_set] }
     end
 
   # ANTHROPIC_API_KEY is deliberately absent from qwen-agent's set: Qwen has no use for
@@ -627,7 +648,7 @@ Vagrant.configure("2") do |config|
       name: "claude-agent",
       command: "claude",
       required_credentials: [["ANTHROPIC_API_KEY", "/etc/anthropic_api_key.env"]],
-      optional_credentials: optional_credential_triples,
+      optional_credentials: optional_credential_entries,
     ),
     "qwen-agent" => agent_launcher(
       name: "qwen-agent",
@@ -636,7 +657,7 @@ Vagrant.configure("2") do |config|
         "QWEN_TELEMETRY_ENABLED" => "false",
         "QWEN_CODE_SUPPRESS_YOLO_WARNING" => "1",
       },
-      optional_credentials: optional_credential_triples,
+      optional_credentials: optional_credential_entries,
     ),
   }
 

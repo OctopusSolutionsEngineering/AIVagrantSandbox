@@ -117,6 +117,8 @@ expose_azurite=0
 # the guest at `vagrant up` to the agent, for this session only:
 #   --expose-octopus-creds      OCTOPUS_API_KEY OCTOPUS_URL OCTOPUS_APIKEY
 #                               OCTOPUS_CLI_SERVER
+#                               OCTOPUS_CLI_API_KEY (only if neither OCTOPUS_API_KEY
+#                               nor OCTOPUS_APIKEY is forwarded)
 #   --expose-octopus-license    OCTOPUS_SERVER_BASE64_LICENSE
 #   --expose-azure-creds        AZURE_STORAGE_ACCOUNT_KEY
 #   --expose-github-creds       GH_TOKEN (the host GH_TOKEN)

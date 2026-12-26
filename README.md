@@ -124,6 +124,7 @@ into the guest as root-owned files under `/etc`, refreshed on every boot.
 | `DOCKER_HUB_TOKEN` | no | `/etc/docker_hub_token.env` | with `--expose-dockerhub-creds` |
 | `DOCKER_HUB_USERNAME` | no | `/etc/docker_hub_username.env` | with `--expose-dockerhub-creds` |
 | `OCTOPUS_CLI_SERVER` | no | `/etc/octopus_cli_server.env` | with `--expose-octopus-creds` |
+| `OCTOPUS_CLI_API_KEY` | no | `/etc/octopus_cli_api_key.env` | with `--expose-octopus-creds`, only if neither `OCTOPUS_API_KEY` nor `OCTOPUS_APIKEY` is forwarded |
 
 ```bash
 export ANTHROPIC_API_KEY='your-key-here'
@@ -140,6 +141,7 @@ export MAILTRAP_PASSWORD='your-password-here'
 export DOCKER_HUB_TOKEN='your-token-here'
 export DOCKER_HUB_USERNAME='your-username-here'
 export OCTOPUS_CLI_SERVER='https://your-instance.octopus.app'
+export OCTOPUS_CLI_API_KEY='your-key-here' # only used without OCTOPUS_API_KEY and OCTOPUS_APIKEY
 vagrant up
 ```
 
@@ -168,6 +170,11 @@ credentials in its environment, even though the files are in the guest. The grou
 defined by `HOST_CREDENTIAL_GROUPS` in the Vagrantfile. Note that `--expose-octopus-creds`
 only puts the keys in the environment; `--expose-octopus` is still needed for the agent to
 reach an Octopus Cloud instance.
+
+`OCTOPUS_CLI_API_KEY` is a fallback: `--expose-octopus-creds` forwards it, under its own name,
+only when neither `OCTOPUS_API_KEY` nor `OCTOPUS_APIKEY` is forwarded. That is decided from the
+files in the guest, so an `/etc/octopus_api_key.env` or `/etc/octopus_apikey.env` left by an
+earlier provision still counts; delete it in the guest for the fallback to apply.
 
 `ANTHROPIC_API_KEY` is additionally denied to Claude Code's own sandboxed Bash tool by
 `/etc/claude-code/managed-settings.json`, so a command the agent runs cannot read or leak
@@ -280,7 +287,7 @@ Both accept the same network options as the QWEN scripts:
 | `--clear-persisted-exposures` | flag | Remove every domain saved by a `--persist-expose-<service>` option. Applied before this session's own `--persist-expose-` options, so it can be combined with them |
 | `--persist-claude` | flag | Save the hostnames Claude Code needs (`anthropic.com`, `platform.claude.com`, `claude.ai`) in the guest, so every later session allows them too. It is for concurrent access: a session started by a script that doesn't allow them, such as `qwen.sh`, replaces the shared allowlist and would otherwise cut a running Claude session off. `--clear-persisted-exposures` removes them |
 | `--persist-expose-dockerhub`, `--persist-expose-mcr` | flag | Do what `--expose-dockerhub` and `--expose-mcr` do, and also save the registry in the guest, so every later session with external access disabled lets Docker reach it too. Like the domain options, they are for concurrent access: the last session to start sets which registries Docker may reach, so a plain `--expose-dockerhub` or `--expose-mcr` can cut another running session's pulls off halfway through. `--clear-persisted-exposures` removes them |
-| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment, plus `OCTOPUS_CLI_API_KEY` if neither `OCTOPUS_API_KEY` nor `OCTOPUS_APIKEY` is forwarded. They are not forwarded otherwise |
 | `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
 | `--expose-github-creds` | flag | Forward the host's `GH_TOKEN` into the agent's environment, unchecked, for `gh` and the GitHub API. It is not forwarded otherwise. Mutually exclusive with `--expose-github-package-creds` |
@@ -355,7 +362,7 @@ reprovision:
 | `--clear-persisted-exposures` | flag | Remove every domain saved by a `--persist-expose-<service>` option. Applied before this session's own `--persist-expose-` options, so it can be combined with them |
 | `--persist-claude` | flag | Save the hostnames Claude Code needs (`anthropic.com`, `platform.claude.com`, `claude.ai`) in the guest, so every later session allows them too. It is for concurrent access: a session started by a script that doesn't allow them, such as `qwen.sh`, replaces the shared allowlist and would otherwise cut a running Claude session off. `--clear-persisted-exposures` removes them |
 | `--persist-expose-dockerhub`, `--persist-expose-mcr` | flag | Do what `--expose-dockerhub` and `--expose-mcr` do, and also save the registry in the guest, so every later session with external access disabled lets Docker reach it too. Like the domain options, they are for concurrent access: the last session to start sets which registries Docker may reach, so a plain `--expose-dockerhub` or `--expose-mcr` can cut another running session's pulls off halfway through. `--clear-persisted-exposures` removes them |
-| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment. They are not forwarded otherwise |
+| `--expose-octopus-creds` | flag | Forward `OCTOPUS_API_KEY`, `OCTOPUS_APIKEY`, `OCTOPUS_URL` and `OCTOPUS_CLI_SERVER` into the agent's environment, plus `OCTOPUS_CLI_API_KEY` if neither `OCTOPUS_API_KEY` nor `OCTOPUS_APIKEY` is forwarded. They are not forwarded otherwise |
 | `--expose-octopus-license` | flag | Forward `OCTOPUS_SERVER_BASE64_LICENSE` into the agent's environment. It is not forwarded otherwise, not even with `--expose-octopus-creds` |
 | `--expose-azure-creds` | flag | Forward `AZURE_STORAGE_ACCOUNT_KEY` into the agent's environment. It is not forwarded otherwise |
 | `--expose-github-creds` | flag | Forward the host's `GH_TOKEN` into the agent's environment, unchecked, for `gh` and the GitHub API. It is not forwarded otherwise. Mutually exclusive with `--expose-github-package-creds` |
