@@ -529,6 +529,22 @@ Things to be aware of:
   the `--registry-mirror` flag and stops `dockerd` from starting.
 - If a pull fails, `journalctl -u agent-docker-mirror` shows what the mirror saw.
 
+### Containers and hidepid
+
+`/proc` is mounted with `hidepid=2`, so the agent can't read other accounts' command lines. That
+also hides the agent's own `systemd --user` process, which `runc` looks up through
+`busctl --user status` before it creates a container's cgroup. Without help, every container fails
+with `unable to start unit "docker-….scope" … Interactive authentication required`.
+
+The `agent-proxy` provisioner installs a small `busctl` wrapper in `/usr/local/lib/agent-docker` that
+supplies the missing `OwnerUID`. Only the agent's `dockerd` has that directory on its `PATH`. If the
+error comes back, the `proc-hidepid` provisioner prints a warning on `vagrant up`. To reinstall the
+wrapper, with no agent session running since it can restart `dockerd` and stop its containers:
+
+```
+vagrant provision --provision-with agent-proxy,proc-hidepid
+```
+
 ### Microsoft Container Registry pulls
 
 `--expose-mcr` does the same for Microsoft Container Registry, so images such as

@@ -18,6 +18,9 @@ AGENT_USER        = "claude"
 AGENT_UID         = 1001
 AGENT_HOME        = "/home/#{AGENT_USER}"
 AGENT_RUNTIME_DIR = "/run/user/#{AGENT_UID}"
+# Put first on the PATH of the agent's rootless dockerd, and of nothing else; holds the
+# busctl wrapper that lets runc work with /proc mounted hidepid=2 (see "agent-proxy").
+AGENT_DOCKER_BIN_DIR = "/usr/local/lib/agent-docker"
 
 HOST_HOME = File.expand_path("~")
 
@@ -1821,6 +1824,41 @@ UNIT
     systemctl enable agent-docker-proxy.service
     systemctl restart agent-docker-proxy.service
 
+    # Without this no container starts. With the systemd cgroup driver, runc asks
+    # `busctl --user status` for the OwnerUID of the user's systemd to learn that it is
+    # rootless and which uid to give the user bus. busctl reads that uid from the /proc
+    # entry of the agent's `systemd --user`, which hidepid=2 (see "proc-hidepid") hides
+    # even from the agent itself, so it leaves the line out. runc then takes itself for
+    # real root and asks the system's systemd for the container's cgroup, which polkit
+    # refuses: "unable to start unit ... Interactive authentication required". The wrapper
+    # adds the missing line and passes everything else through. It grants nothing: the uid
+    # is the agent's own, and the bus still authenticates whoever connects. It is
+    # preferred to runc's cgroupfs driver, which would give up on resource limits and kind,
+    # and to putting the agent in the proc group, which would undo hidepid.
+    install -d -o root -g root -m 755 #{AGENT_DOCKER_BIN_DIR}
+    cat > #{AGENT_DOCKER_BIN_DIR}/busctl.new <<'WRAPPER'
+#!/bin/sh
+# Written by the agent-proxy provisioner, for the runc of the agent's rootless dockerd.
+user=0
+status=0
+for arg in "$@"; do
+  case $arg in
+    --user) user=1 ;;
+    status) status=1 ;;
+  esac
+done
+[ "$user$status" = 11 ] || exec /usr/bin/busctl "$@"
+out=$(/usr/bin/busctl "$@") || exit $?
+printf '%s\\n' "$out"
+case $out in
+  *OwnerUID=*) ;;
+  *) echo "OwnerUID=#{AGENT_UID}" ;;
+esac
+WRAPPER
+    chown root:root #{AGENT_DOCKER_BIN_DIR}/busctl.new
+    chmod 755 #{AGENT_DOCKER_BIN_DIR}/busctl.new
+    mv #{AGENT_DOCKER_BIN_DIR}/busctl.new #{AGENT_DOCKER_BIN_DIR}/busctl
+
     # Points the agent's rootless dockerd at the Docker proxy. A drop-in under
     # /etc/systemd/user applies to the agent's own docker.service without living in its
     # home directory, where the agent could edit it. Loopback and the Docker bridges'
@@ -1828,14 +1866,16 @@ UNIT
     # among them. The mirror is passed with --registry-mirror, which means restating the
     # ExecStart that dockerd-rootless-setuptool.sh writes (it has no flags of its own); a
     # registry-mirrors entry in the agent's own daemon.json would clash with it and stop
-    # dockerd from starting. dockerd is restarted only when the drop-in changes, since
-    # that stops its containers.
+    # dockerd from starting. PATH is the one dockerd-rootless-setuptool.sh writes, with the
+    # busctl wrapper's directory in front. dockerd is restarted only when the drop-in
+    # changes, since that stops its containers.
     install -d -o root -g root -m 755 /etc/systemd/user/docker.service.d
     cat > /etc/agent-proxy/docker-dropin.conf.new <<'DROPIN'
 # Written by the agent-proxy provisioner; see agent-docker-proxy.
 [Service]
 Environment=HTTP_PROXY=#{AGENT_DOCKER_PROXY_URL} HTTPS_PROXY=#{AGENT_DOCKER_PROXY_URL}
 Environment=NO_PROXY=localhost,127.0.0.1,::1,172.16.0.0/12
+Environment=PATH=#{AGENT_DOCKER_BIN_DIR}:/usr/bin:/sbin:/usr/sbin:/bin
 ExecStart=
 ExecStart=/usr/bin/dockerd-rootless.sh --registry-mirror=#{DOCKER_HUB_MIRROR_URL}
 DROPIN
@@ -2570,6 +2610,27 @@ UNIT
       *) echo "proc-hidepid: /proc is still mounted without hidepid ($current); the agent can read other accounts' command lines" >&2; exit 1 ;;
     esac
     echo "proc-hidepid: /proc mounted $current"
+
+    # hidepid hides the agent's own `systemd --user` from it, which stops every container
+    # from starting unless dockerd finds the busctl wrapper that "agent-proxy" installs.
+    # Checked with the PATH dockerd is running with, and without starting a container, since
+    # there may be no image to start one from.
+    dockerd_pid=$(pgrep -u #{AGENT_USER} -x dockerd | head -n 1 || true)
+    if [ -z "$dockerd_pid" ]; then
+      echo "WARNING: the agent's rootless dockerd is not running, so whether its containers can start was not checked" >&2
+    else
+      dockerd_path=$(tr '\\0' '\\n' < "/proc/$dockerd_pid/environ" | sed -n 's/^PATH=//p')
+      bus_status=$(sudo -u #{AGENT_USER} -H env \
+        XDG_RUNTIME_DIR=#{AGENT_RUNTIME_DIR} \
+        DBUS_SESSION_BUS_ADDRESS=unix:path=#{AGENT_RUNTIME_DIR}/bus \
+        PATH="$dockerd_path" \
+        busctl --user --no-pager status 2>/dev/null || true)
+      case $bus_status in
+        *OwnerUID=#{AGENT_UID}*) echo "rootless Docker: OK (runc can find the agent's systemd)" ;;
+        *) echo "WARNING: runc cannot find the agent's systemd, so no container will start; run" \
+             "'vagrant provision --provision-with agent-proxy' to install the busctl wrapper" >&2 ;;
+      esac
+    fi
   SHELL
 
   # Cron jobs run outside any agent session, so none of a session's controls apply to them:
