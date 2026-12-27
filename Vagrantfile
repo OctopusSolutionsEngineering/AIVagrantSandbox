@@ -807,12 +807,16 @@ PROFILE
       destination: "/home/vagrant/claude.json.upload"
   end
 
-  # Copy QWEN settings if they exist. Run always, with the install in the
+  # Copy the host's QWEN settings, or the example ones from this repository if the host
+  # has none, so Qwen has a model provider to start with either way. Run always, with the install in the
   # qwen-settings-paths provisioner below, so an edit to the host file reaches the
   # guest on every vagrant up, reload or provision, and on its own with
   # `vagrant provision --provision-with qwen-settings-upload,qwen-settings-paths`.
-  qwen_settings_source = File.join(HOST_HOME, ".qwen", "settings.json")
-  if File.file?(qwen_settings_source)
+  qwen_settings_source = [
+    File.join(HOST_HOME, ".qwen", "settings.json"),
+    File.join(__dir__, "examples", ".qwen", "settings.json"),
+  ].find { |path| File.file?(path) }
+  if qwen_settings_source
     config.vm.provision "qwen-settings-upload",
       type: "file",
       run: "always",
@@ -2452,7 +2456,7 @@ SCRIPT
       install -d -o #{AGENT_USER} -g #{AGENT_USER} -m 700 "#{AGENT_HOME}/.qwen"
       install -o root -g root -m 444 \
         /home/vagrant/qwen-settings.json.upload "#{AGENT_HOME}/.qwen/settings.json"
-      echo "copied qwen settings from the host"
+      echo "copied qwen settings from "#{Shellwords.escape(qwen_settings_source.to_s)}
     fi
     rm -f /home/vagrant/qwen-settings.json.upload
     if [ -e "#{AGENT_HOME}/.qwen/settings.json" ]; then

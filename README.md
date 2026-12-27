@@ -333,7 +333,10 @@ Both scripts accept optional override arguments that update the agent's configur
 (`modelProviders.openai[0]`) in the guest's `~/.qwen/settings.json`. That file is root-owned and
 read-only to the agent, so settings changed inside a QWEN session (with `/model`, for example)
 can't be saved there. Use these options instead, or edit `~/.qwen/settings.json` on the host and
-reprovision:
+reprovision. If the host has no `~/.qwen/settings.json`, the guest gets
+[`examples/.qwen/settings.json`](examples/.qwen/settings.json) instead, which expects an
+OpenAI-compatible model server at `http://localhost:8080/v1`. Pass `--expose-strata` to forward
+one from the host's port 8080:
 
 | Argument | Type | Description |
 | --- | --- | --- |

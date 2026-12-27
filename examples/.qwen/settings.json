@@ -38,19 +38,9 @@
   },
   "permissions": {
     "deny": [
-      "Bash(git *)"
     ],
     "allow": [
-      "Bash(mvn *)",
-      "Agent(general-purpose)",
-      "Bash(./mvnw *)"
     ]
-  },
-  "mcpServers": {
-    "idea":  {
-      "type": "sse",
-      "url": "http://127.0.0.1:64342/sse"
-    }
   },
   "mcp": {
     "excluded": []
