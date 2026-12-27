@@ -798,9 +798,14 @@ PROFILE
     chmod 644 /etc/profile.d/azure-functions.sh
   SHELL
 
-  config.vm.provision "file",
-    source: "~/.claude.json",
-    destination: "/home/vagrant/claude.json.upload"
+  # Copy Claude Code's configuration if it exists. Vagrant refuses to run with a file
+  # provisioner whose source is missing, and a host that only uses Qwen has no such file.
+  claude_config_source = File.join(HOST_HOME, ".claude.json")
+  if File.file?(claude_config_source)
+    config.vm.provision "file",
+      source: claude_config_source,
+      destination: "/home/vagrant/claude.json.upload"
+  end
 
   # Copy QWEN settings if they exist. Run always, with the install in the
   # qwen-settings-paths provisioner below, so an edit to the host file reaches the
@@ -847,9 +852,15 @@ PROFILE
         "$skel" "#{AGENT_HOME}/$(basename "$skel")"
     done
 
-    install -o #{AGENT_USER} -g #{AGENT_USER} -m 600 \
-      /home/vagrant/claude.json.upload #{AGENT_HOME}/.claude.json
-    rm -f /home/vagrant/claude.json.upload
+    # Without an upload, any copy already in the guest is kept; if there is none, the
+    # claude-trust provisioner below creates a minimal one.
+    if [ -f /home/vagrant/claude.json.upload ]; then
+      install -o #{AGENT_USER} -g #{AGENT_USER} -m 600 \
+        /home/vagrant/claude.json.upload #{AGENT_HOME}/.claude.json
+      rm -f /home/vagrant/claude.json.upload
+    else
+      echo "no ~/.claude.json on the host; Claude Code's configuration was not copied"
+    fi
 
     mkdir -p /etc/claude-code
     chown root:root /etc/claude-code

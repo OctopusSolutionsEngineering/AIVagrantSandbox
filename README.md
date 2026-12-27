@@ -151,7 +151,8 @@ host's own `GH_TOKEN`, often a broader token for the host's `gh`, is only forwar
 by `--expose-github-creds`, which cannot be combined with `--expose-github-package-creds`.
 
 Any that are unset are reported and skipped, so the box still comes up without them.
-`qwen.sh` and `qwen.ps1` need none of them, `ANTHROPIC_API_KEY` included. A key that was provisioned earlier is left in place rather than deleted when it is
+`qwen.sh` and `qwen.ps1` need none of them, `ANTHROPIC_API_KEY` included. Nor do they need
+`~/.claude.json` on the host: it is copied into the guest for Claude Code only if it exists. A key that was provisioned earlier is left in place rather than deleted when it is
 missing from the host environment; `vagrant up` says so, and the file can be removed in
 the guest to revoke it.
 
