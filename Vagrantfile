@@ -153,9 +153,9 @@ GHCR_FILTER = ['^ghcr[.]io$', '^pkg-containers[.]githubusercontent[.]com$'].free
 
 # Credentials read from the host environment and pushed into the guest as root-owned
 # files under /etc, one per variable. ANTHROPIC_API_KEY is handled on its own below
-# because it is mandatory — without it there is no agent at all — whereas these are only
-# wanted by some of the tools the agent can reach, so a host that has not exported them
-# should still be able to bring the box up.
+# because claude-agent cannot start without it, whereas these are only wanted by some of
+# the tools the agent can reach. A host that has not exported any of them, that key
+# included, should still be able to bring the box up: Qwen needs none of them.
 #
 # GIT_SERVICE_TOKEN is the token for a mock Git service, which uses it to add new users to
 # the service. The mock service is quite limited in scope; it is not a full Git host.
@@ -280,6 +280,11 @@ end
 # agent's login shell starts (a profile script that exports the same name would override them).
 def agent_launcher(name:, command:, required_credentials: [], optional_credentials: [], fixed_env: {})
   required = required_credentials.map { |var, file|
+    "if [ ! -r #{file} ]; then\n" \
+    "  echo \"#{name}: #{var} has not been provisioned in the guest. Export it on the host,\" \\\n" \
+    "    \"then run vagrant provision (or vagrant reload --provision).\" >&2\n" \
+    "  exit 1\n" \
+    "fi\n" \
     ". #{file}\nagent_env+=(#{var}=\"$#{var}\")\n"
   }.join
 
@@ -570,10 +575,13 @@ Vagrant.configure("2") do |config|
     hv.cpus   = 6
   end
 
-  anthropic_api_key = ENV.fetch('ANTHROPIC_API_KEY') do
-    raise "ANTHROPIC_API_KEY is not set on the host. " \
-          "Export it before running vagrant up:\n" \
-          "  export ANTHROPIC_API_KEY='your-key-here'"
+  # Only Claude Code needs this key, and this file is evaluated by every vagrant command,
+  # the ones qwen.sh and qwen.ps1 run included, so a missing key is reported rather than
+  # raised. claude-agent refuses to start if the guest has never been given one.
+  anthropic_api_key = ENV["ANTHROPIC_API_KEY"].to_s
+  if anthropic_api_key.empty?
+    warn "ANTHROPIC_API_KEY is not set on the host, so the guest will not receive it. " \
+         "Export it before running vagrant up to use Claude Code; Qwen Code does not need it."
   end
 
   # Reported rather than raised, for the reason given at OPTIONAL_HOST_CREDENTIALS. Each
@@ -605,6 +613,7 @@ Vagrant.configure("2") do |config|
   # cannot arrive in the guest as shell syntax instead of as the key. ANTHROPIC_API_KEY
   # gets the same treatment, in its own file.
   write_credentials = [["ANTHROPIC_API_KEY", anthropic_api_key, "/etc/anthropic_api_key.env"]]
+    .reject { |_, value, _| value.empty? }
     .concat(optional_credentials.map { |cred, value| [cred.name, value, cred.file] })
     .map do |name, value, file|
       line = "export #{name}=#{Shellwords.escape(value)}"
@@ -630,11 +639,13 @@ Vagrant.configure("2") do |config|
   # happened not to export it, and deleting one on the strength of that guess costs more
   # than keeping it. It does say so, though — a guest still running on a credential the
   # host no longer has is worth hearing about.
+  stale_credentials =
+    (OPTIONAL_HOST_CREDENTIALS - optional_credentials.map(&:first)).map { |cred| [cred.source, cred.file] }
+  stale_credentials.unshift(["ANTHROPIC_API_KEY", "/etc/anthropic_api_key.env"]) if anthropic_api_key.empty?
   report_stale_credentials =
-    (OPTIONAL_HOST_CREDENTIALS - optional_credentials.map(&:first)).map do |cred|
-      file = cred.file
+    stale_credentials.map do |source, file|
       "    if [ -e #{file} ]; then\n" \
-      "      echo \"#{cred.source} is unset on the host, but #{file} from an earlier provision " \
+      "      echo \"#{source} is unset on the host, but #{file} from an earlier provision " \
       "is still in place and will still be used; delete it in the guest to revoke it.\" >&2\n" \
       "    fi\n"
     end.join

@@ -109,7 +109,7 @@ into the guest as root-owned files under `/etc`, refreshed on every boot.
 
 | Variable | Required | Guest file | Forwarded to the agent |
 | --- | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | yes — `vagrant up` fails without it | `/etc/anthropic_api_key.env` | always (`claude-agent` only) |
+| `ANTHROPIC_API_KEY` | only for Claude Code — `claude-agent` won't start without it | `/etc/anthropic_api_key.env` | always (`claude-agent` only) |
 | `AZURE_STORAGE_ACCOUNT_KEY` | no | `/etc/azure_storage_account_key.env` | with `--expose-azure-creds` |
 | `OCTOPUS_API_KEY` | no | `/etc/octopus_api_key.env` | with `--expose-octopus-creds` |
 | `OCTOPUS_APIKEY` | no | `/etc/octopus_apikey.env` | with `--expose-octopus-creds` |
@@ -150,8 +150,8 @@ vagrant up
 host's own `GH_TOKEN`, often a broader token for the host's `gh`, is only forwarded (unchecked)
 by `--expose-github-creds`, which cannot be combined with `--expose-github-package-creds`.
 
-The optional ones are reported and skipped if unset, so the box still comes up without
-them. A key that was provisioned earlier is left in place rather than deleted when it is
+Any that are unset are reported and skipped, so the box still comes up without them.
+`qwen.sh` and `qwen.ps1` need none of them, `ANTHROPIC_API_KEY` included. A key that was provisioned earlier is left in place rather than deleted when it is
 missing from the host environment; `vagrant up` says so, and the file can be removed in
 the guest to revoke it.
 
