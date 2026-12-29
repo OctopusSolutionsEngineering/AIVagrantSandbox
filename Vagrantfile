@@ -103,6 +103,28 @@ KIND_VERSION = "v0.33.0"
 # releases. The release publishes all its digests in one cli_checksums.txt. Bump to upgrade.
 ARGOCD_VERSION = "v3.6.3"
 
+# Gitea, a local Git service run by the "gitea" provisioner. Pinned and checksum-verified
+# like kind: it is a bare binary from dl.gitea.com. Bump GITEA_VERSION to upgrade.
+#
+# It runs as its own account, not the agent's, so the agent cannot stop it, reconfigure it
+# or read its database; it only reaches it over HTTP on the guest's loopback, which the
+# firewall always lets through. Not 3000, Gitea's default, because that is the port a
+# Node or Rails dev server started by the agent would most likely want.
+GITEA_VERSION = "29.0.0"
+GITEA_USER    = "gitea"
+GITEA_PORT    = 3300
+GITEA_URL     = "http://localhost:#{GITEA_PORT}/"
+GITEA_DIR     = "/var/lib/gitea"
+GITEA_ADMIN   = "gitea-admin"
+
+# The agent's own, non-admin Gitea account, which may create repositories. The provisioner
+# writes its credentials to GITEA_AGENT_ENV (root-only, like the host credentials), and
+# both launchers put GITEA_AGENT_VARS into every session's environment. They are not
+# behind an --expose- option: they only work against the Gitea inside this VM.
+GITEA_AGENT_USER = AGENT_USER
+GITEA_AGENT_ENV  = "/etc/gitea_agent.env"
+GITEA_AGENT_VARS = %w[GITEA_URL GITEA_USERNAME GITEA_PASSWORD GITEA_TOKEN].freeze
+
 # The domain-allowlisting proxy started by agent-session (see the "agent-proxy"
 # provisioner). Its own account is the one thing besides root and vagrant that the
 # --disable-external-access firewall lets out, so it must belong to nothing else. Both
@@ -275,10 +297,13 @@ end
 # launcher is given --expose-creds GROUP for their group, and then only when present and
 # when none of the variables in unless_set has been forwarded.
 #
+# `local_credentials` are [file, [names]] entries for credentials generated inside the guest,
+# forwarded in every session when the file is there and silently skipped when it is not.
+#
 # `fixed_env` is plain NAME=value settings, not secrets, that are always set for the agent.
 # They are exported the same way as the credentials, so they are in place before the
 # agent's login shell starts (a profile script that exports the same name would override them).
-def agent_launcher(name:, command:, required_credentials: [], optional_credentials: [], fixed_env: {})
+def agent_launcher(name:, command:, required_credentials: [], optional_credentials: [], local_credentials: [], fixed_env: {})
   required = required_credentials.map { |var, file|
     "if [ ! -r #{file} ]; then\n" \
     "  echo \"#{name}: #{var} has not been provisioned in the guest. Export it on the host,\" \\\n" \
@@ -325,9 +350,16 @@ def agent_launcher(name:, command:, required_credentials: [], optional_credentia
       OPTIONAL
     end
 
-  # Joined here rather than interpolated as two slots, so that an agent with no required
-  # credentials does not get the blank line one would have left behind.
-  credentials = [required, optional].reject(&:empty?).join("\n").chomp
+  local = local_credentials.map { |file, vars|
+    "if [ -r #{file} ]; then\n" \
+    "  . #{file}\n" +
+    vars.map { |var| "  agent_env+=(#{var}=\"${#{var}-}\")\n" }.join +
+    "fi\n"
+  }.join
+
+  # Joined here rather than interpolated as separate slots, so that an agent with no
+  # required credentials does not get the blank line one would have left behind.
+  credentials = [required, optional, local].reject(&:empty?).join("\n").chomp
 
   <<~LAUNCHER
     #!/bin/bash
@@ -663,6 +695,7 @@ Vagrant.configure("2") do |config|
       command: "claude",
       required_credentials: [["ANTHROPIC_API_KEY", "/etc/anthropic_api_key.env"]],
       optional_credentials: optional_credential_entries,
+      local_credentials: [[GITEA_AGENT_ENV, GITEA_AGENT_VARS]],
     ),
     "qwen-agent" => agent_launcher(
       name: "qwen-agent",
@@ -672,6 +705,7 @@ Vagrant.configure("2") do |config|
         "QWEN_CODE_SUPPRESS_YOLO_WARNING" => "1",
       },
       optional_credentials: optional_credential_entries,
+      local_credentials: [[GITEA_AGENT_ENV, GITEA_AGENT_VARS]],
     ),
   }
 
@@ -908,12 +942,7 @@ PROFILE
     cat > /etc/claude-code/managed-settings.json <<'JSON'
 {
   "permissions": {
-    "deny": [
-      "Bash(git add)",
-      "Bash(git add:*)",
-      "Bash(git commit)",
-      "Bash(git commit:*)"
-    ]
+    "deny": []
   },
   "allowManagedPermissionRulesOnly": true,
   "allowManagedHooksOnly": true,
@@ -990,16 +1019,16 @@ JSON
     # --allow-mcp-server as mcp.allowed and no deny-all rule, or as it is here without them.
     # This is the state for a qwen started any other way.
     #
-    # permissions.deny blocks every git command the agent runs through the shell tool
-    # (Bash is qwen's name for it in rules). A rule without the Bash(...) wrapper would be
-    # read as the name of a tool, and match nothing. Deny rules come first in qwen, ahead
+    # permissions.deny is empty: the agent may run git. A rule added here must use the
+    # Bash(...) wrapper (Bash is qwen's name for the shell tool in rules), or it would be
+    # read as the name of a tool and match nothing. Deny rules come first in qwen, ahead
     # of ask and allow, and the lists from every settings file are combined, so the
-    # user's and the workspace's settings cannot take it out.
+    # user's and the workspace's settings could not take one out.
     install -d -o root -g root -m 755 /etc/qwen-code
     cat > /etc/qwen-code/settings.json <<'JSON'
 {
   "permissions": {
-    "deny": ["Bash(git *)"]
+    "deny": []
   },
   "mcp": {
     "allowed": [],
@@ -1109,17 +1138,25 @@ daemon already running for you (`DOCKER_HOST` is set in your environment). If a
 task genuinely needs root in this VM, say so and ask the user to run it from the
 host with `vagrant ssh`.
 
-# Git: do not commit, and do not install hooks
+# Git: use it freely, but do not install hooks
 
-The synced tree holds the user's real repositories, and a human reviews every
-change before it is committed or pushed. So:
+You may run any git command, including `git add`, `git commit`, `git push`,
+`git rebase`, `git reset` and `git merge`. The synced tree holds the user's real
+repositories, so treat their history with care: prefer working on a branch,
+and do not force-push or discard uncommitted work unless asked to.
 
-- Do not create commits. Do not run `git commit`, `git add`, or any equivalent
-  that stages or records changes — not with `git -C`, a full path to the git
-  binary, an alias, or any other spelling. Leave your edits in the working tree
-  for the user to review and commit themselves. The same goes for `git push`,
-  `git rebase`, `git reset`, `git merge`, and anything else that rewrites
-  history or moves branches.
+A Gitea server runs in this VM at #{GITEA_URL}, for remotes you can push to
+without leaving the sandbox. You have an account there, which can create
+repositories; its credentials are in your environment as `GITEA_URL`,
+`GITEA_USERNAME`, `GITEA_PASSWORD` and `GITEA_TOKEN`. Use the token for the API
+(`Authorization: token $GITEA_TOKEN`, e.g. `POST ${GITEA_URL}api/v1/user/repos`)
+and for git over HTTP
+(`http://$GITEA_USERNAME:$GITEA_TOKEN@localhost:#{GITEA_PORT}/OWNER/REPO.git`).
+Do not write the token into a repository's tracked files.
+
+If your harness's permissions refuse a git command, do not work around it with
+another spelling; ask the user instead.
+
 - Do not create or modify git hooks. Never write under any `.git/hooks`
   directory, set `core.hooksPath`, or otherwise arrange for code to run on a git
   action. A hook you plant here runs later on the user's host, outside this
@@ -1128,8 +1165,8 @@ change before it is committed or pushed. So:
   CI/CD workflow files, `.github/` actions, IDE run configurations, or `.envrc`
   files — unless the user has asked you to change that specific file.
 
-If a task seems to require committing or a hook, stop and ask the user to do it
-themselves rather than working around this.
+If a task seems to require a hook, stop and ask the user to do it themselves
+rather than working around this.
 MARKDOWN
 
     # Agents that read AGENTS.md rather than CLAUDE.md get the same briefing. The
@@ -1500,6 +1537,248 @@ WRAPPER
     ln -sf "$install_dir/pwsh" /usr/local/bin/pwsh
 
     pwsh --version
+  SHELL
+
+  # Gitea; see GITEA_VERSION at the top of the Vagrantfile. Run always, so a change to its
+  # configuration reaches an existing box on the next `vagrant provision` (or on its own
+  # with `vagrant provision --provision-with gitea`); the binary is only downloaded when
+  # the installed one is not GITEA_VERSION, and the service is only restarted when the
+  # binary or app.ini changed.
+  #
+  # app.ini is root-owned and only readable by the gitea account, and holds the secrets,
+  # which are generated once and kept in /etc/gitea/secrets so that rewriting app.ini does
+  # not invalidate sessions and tokens. Gitea is not allowed to rewrite app.ini itself:
+  # INSTALL_LOCK skips the web installer, and everything it would otherwise fill in is
+  # given here. Server-side git hooks stay disabled, as they would let any Gitea admin
+  # run code as the gitea account.
+  #
+  # The admin account's password is in /etc/gitea/admin-password, readable by root only.
+  # The agent gets a non-admin account of its own; see GITEA_AGENT_ENV. Registration is
+  # open as well.
+  config.vm.provision "gitea",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    command -v curl >/dev/null || { echo "curl is not installed yet; run the main provisioner first"; exit 1; }
+    command -v git >/dev/null || { echo "git is not installed yet; run the main provisioner first"; exit 1; }
+
+    version=#{GITEA_VERSION}
+    bin=/usr/local/bin/gitea
+    conf_dir=/etc/gitea
+    work=#{GITEA_DIR}
+    gitea() { runuser -u #{GITEA_USER} -- "$bin" --config "$conf_dir/app.ini" --work-path "$work" "$@"; }
+
+    if ! id -u #{GITEA_USER} >/dev/null 2>&1; then
+      adduser --system --group --home "$work" --shell /usr/sbin/nologin \\
+        --gecos "Gitea" --disabled-password #{GITEA_USER}
+    fi
+    install -d -o #{GITEA_USER} -g #{GITEA_USER} -m 750 "$work" "$work/data" "$work/custom" "$work/log"
+    install -d -o root -g #{GITEA_USER} -m 750 "$conf_dir"
+    install -d -o root -g #{GITEA_USER} -m 750 "$conf_dir/secrets"
+
+    changed=0
+
+    # The binary, for the guest's instruction set, checked against the digest published
+    # beside it. Replaced only when the installed one reports a different version.
+    deb_arch=$(dpkg --print-architecture)
+    case $deb_arch in
+      amd64|arm64) ;;
+      *) echo "Gitea publishes no Linux binary for $deb_arch" >&2; exit 1 ;;
+    esac
+    if [ -x "$bin" ] && "$bin" --version 2>/dev/null | grep -qi "^gitea version $version "; then
+      echo "Gitea $version ($deb_arch) is already installed"
+    else
+      file=gitea-$version-linux-$deb_arch
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      echo "fetching $file"
+      curl -fsSL -o "$tmp/$file" "https://dl.gitea.com/gitea/$version/$file"
+      curl -fsSL -o "$tmp/$file.sha256" "https://dl.gitea.com/gitea/$version/$file.sha256"
+      # Only the line for this exact file, so a digest for another asset cannot pass.
+      awk -v f="$file" '$2 == f || $2 == "*" f' "$tmp/$file.sha256" > "$tmp/expected"
+      [ -s "$tmp/expected" ] || { echo "no published sha256 line for $file" >&2; exit 1; }
+      ( cd "$tmp" && sha256sum -c expected )
+      install -m 0755 "$tmp/$file" "$bin"
+      changed=1
+    fi
+    "$bin" --version
+
+    # Secrets: generated once, kept across reprovisioning.
+    for name in SECRET_KEY INTERNAL_TOKEN JWT_SECRET LFS_JWT_SECRET; do
+      f="$conf_dir/secrets/$name"
+      if [ ! -s "$f" ]; then
+        ( umask 027; "$bin" generate secret "$name" > "$f.tmp" )
+        chown root:#{GITEA_USER} "$f.tmp"
+        chmod 640 "$f.tmp"
+        mv "$f.tmp" "$f"
+      fi
+    done
+    secret() { tr -d '\\n' < "$conf_dir/secrets/$1"; }
+
+    new=$(mktemp "$conf_dir/app.ini.XXXXXX")
+    cat > "$new" <<INI
+; Written by the gitea provisioner in the Vagrantfile; changes here are overwritten.
+APP_NAME = Gitea (AI sandbox)
+RUN_USER = #{GITEA_USER}
+RUN_MODE = prod
+WORK_PATH = $work
+
+[server]
+PROTOCOL = http
+HTTP_ADDR = 127.0.0.1
+HTTP_PORT = #{GITEA_PORT}
+DOMAIN = localhost
+ROOT_URL = #{GITEA_URL}
+APP_DATA_PATH = $work/data
+DISABLE_SSH = true
+START_SSH_SERVER = false
+OFFLINE_MODE = true
+LFS_START_SERVER = true
+LFS_JWT_SECRET = $(secret LFS_JWT_SECRET)
+
+[database]
+DB_TYPE = sqlite3
+PATH = $work/data/gitea.db
+
+[repository]
+ROOT = $work/data/gitea-repositories
+; Any number of repositories per user, for the agent's account above all.
+MAX_CREATION_LIMIT = -1
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = $(secret SECRET_KEY)
+INTERNAL_TOKEN = $(secret INTERNAL_TOKEN)
+DISABLE_GIT_HOOKS = true
+
+[oauth2]
+JWT_SECRET = $(secret JWT_SECRET)
+
+[service]
+DISABLE_REGISTRATION = false
+REQUIRE_SIGNIN_VIEW = false
+REGISTER_EMAIL_CONFIRM = false
+ENABLE_NOTIFY_MAIL = false
+
+[mailer]
+ENABLED = false
+
+[cron.update_checker]
+ENABLED = false
+
+[log]
+MODE = console
+LEVEL = Info
+ROOT_PATH = $work/log
+INI
+    chown root:#{GITEA_USER} "$new"
+    chmod 640 "$new"
+    if cmp -s "$new" "$conf_dir/app.ini"; then
+      rm -f "$new"
+    else
+      mv "$new" "$conf_dir/app.ini"
+      changed=1
+    fi
+
+    unit=$(mktemp)
+    cat > "$unit" <<UNIT
+[Unit]
+Description=Gitea, the sandbox's local Git service
+After=network.target
+
+[Service]
+User=#{GITEA_USER}
+Group=#{GITEA_USER}
+WorkingDirectory=$work
+ExecStart=$bin web --config $conf_dir/app.ini --work-path $work
+Environment=USER=#{GITEA_USER} HOME=$work GITEA_WORK_DIR=$work
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=$work
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    if ! cmp -s "$unit" /etc/systemd/system/gitea.service; then
+      install -m 644 "$unit" /etc/systemd/system/gitea.service
+      systemctl daemon-reload
+      changed=1
+    fi
+    rm -f "$unit"
+
+    systemctl enable gitea.service
+    if [ "$changed" = 1 ]; then
+      systemctl restart gitea.service
+    else
+      systemctl start gitea.service
+    fi
+
+    for _ in $(seq 1 60); do
+      curl -fsS --noproxy '*' -o /dev/null "http://127.0.0.1:#{GITEA_PORT}/api/healthz" && break
+      sleep 1
+    done
+    curl -fsS --noproxy '*' "http://127.0.0.1:#{GITEA_PORT}/api/healthz" >/dev/null \\
+      || { journalctl -u gitea.service -n 50 --no-pager >&2; echo "gitea: not healthy on port #{GITEA_PORT}" >&2; exit 1; }
+
+    # The admin account, created once. Its password is generated and kept for root alone.
+    if ! gitea admin user list --admin | awk 'NR > 1 { print $2 }' | grep -qx '#{GITEA_ADMIN}'; then
+      ( umask 077; head -c 24 /dev/urandom | base64 | tr -d '/+=\\n' > "$conf_dir/admin-password" )
+      chown root:root "$conf_dir/admin-password"
+      gitea admin user create --admin --username #{GITEA_ADMIN} \\
+        --email #{GITEA_ADMIN}@example.com \\
+        --password "$(cat "$conf_dir/admin-password")" --must-change-password=false
+    fi
+    [ ! -e "$conf_dir/admin-password" ] || chmod 600 "$conf_dir/admin-password"
+
+    # The agent's account: not an admin, not restricted, and allowed to create any number
+    # of repositories. Its password and token are generated once and kept in
+    # #{GITEA_AGENT_ENV}; either is replaced if it is missing or Gitea no longer accepts it.
+    api=http://127.0.0.1:#{GITEA_PORT}/api/v1
+    admin_auth="#{GITEA_ADMIN}:$(cat "$conf_dir/admin-password")"
+    agent_password= agent_token=
+    if [ -r #{GITEA_AGENT_ENV} ]; then
+      agent_password=$(. #{GITEA_AGENT_ENV}; echo "${GITEA_PASSWORD-}")
+      agent_token=$(. #{GITEA_AGENT_ENV}; echo "${GITEA_TOKEN-}")
+    fi
+    if ! gitea admin user list | awk 'NR > 1 { print $2 }' | grep -qx '#{GITEA_AGENT_USER}'; then
+      agent_password=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
+      agent_token=
+      gitea admin user create --username #{GITEA_AGENT_USER} \
+        --email #{GITEA_AGENT_USER}@example.com \
+        --password "$agent_password" --must-change-password=false
+    elif [ -z "$agent_password" ] ||
+         ! curl -fsS --noproxy '*' -o /dev/null -u "#{GITEA_AGENT_USER}:$agent_password" "$api/user"; then
+      agent_password=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
+      gitea admin user change-password --username #{GITEA_AGENT_USER} \
+        --password "$agent_password" --must-change-password=false
+    fi
+    curl -fsS --noproxy '*' -o /dev/null -u "$admin_auth" -X PATCH -H 'Content-Type: application/json' \
+      -d '{"login_name":"#{GITEA_AGENT_USER}","source_id":0,"admin":false,"restricted":false,"max_repo_creation":-1,"prohibit_login":false,"active":true}' \
+      "$api/admin/users/#{GITEA_AGENT_USER}"
+    if [ -z "$agent_token" ] ||
+       ! curl -fsS --noproxy '*' -o /dev/null -H "Authorization: token $agent_token" "$api/user"; then
+      agent_token=$(gitea admin user generate-access-token --username #{GITEA_AGENT_USER} \
+        --token-name "agent-$(date +%Y%m%d%H%M%S)" \
+        --scopes write:repository,write:user,write:issue --raw)
+    fi
+    ( umask 077
+      printf 'export GITEA_URL=%q\nexport GITEA_USERNAME=%q\nexport GITEA_PASSWORD=%q\nexport GITEA_TOKEN=%q\n' \
+        "#{GITEA_URL}" "#{GITEA_AGENT_USER}" "$agent_password" "$agent_token" > #{GITEA_AGENT_ENV}.new )
+    chown root:root #{GITEA_AGENT_ENV}.new
+    chmod 600 #{GITEA_AGENT_ENV}.new
+    mv #{GITEA_AGENT_ENV}.new #{GITEA_AGENT_ENV}
+
+    echo "gitea: running at #{GITEA_URL} (admin #{GITEA_ADMIN}, password in $conf_dir/admin-password;" \
+      "agent account #{GITEA_AGENT_USER}, credentials in #{GITEA_AGENT_ENV})"
   SHELL
 
   # The domain-allowlisting proxy, and agent-session, the root-owned wrapper every launch

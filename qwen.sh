@@ -804,8 +804,8 @@ fi
 # cannot let one through. It would deny the allowed servers too, so it is left out then.
 mcp_deny_all=
 [ "${#allowed_mcp_servers[@]}" -gt 0 ] || mcp_deny_all=$',\n    "excluded": ["*"]'
-# permissions.deny must match the Vagrantfile's: it blocks git through the shell tool.
-qwen_policy_b64=$(printf '{\n  "permissions": {\n    "deny": ["Bash(git *)"]\n  },\n  "mcp": {\n    "allowed": [%s]%s\n  }\n}\n' "$mcp_allowed_json" "$mcp_deny_all" | base64 | tr -d '\n')
+# permissions.deny must match the Vagrantfile's, which is empty: the agent may run git.
+qwen_policy_b64=$(printf '{\n  "permissions": {\n    "deny": []\n  },\n  "mcp": {\n    "allowed": [%s]%s\n  }\n}\n' "$mcp_allowed_json" "$mcp_deny_all" | base64 | tr -d '\n')
 qwen_policy=/etc/qwen-code/settings.json
 launch_cmd="sudo install -d -o root -g root -m 755 /etc/qwen-code \
   && echo $qwen_policy_b64 | base64 -d | sudo tee $qwen_policy.new >/dev/null \
