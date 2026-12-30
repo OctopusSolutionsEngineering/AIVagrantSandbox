@@ -229,6 +229,7 @@ HOST_CREDENTIAL_GROUPS = {
   "git-service"     => %w[GIT_SERVICE_TOKEN].map { |n| host_credential(n) },
   "mailtrap"        => %w[MAILTRAP_USERNAME MAILTRAP_PASSWORD].map { |n| host_credential(n) },
   "dockerhub"       => %w[DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME].map { |n| host_credential(n) },
+  "irc"             => %w[IRC_USERNAME IRC_PASSWORD IRC_SERVER].map { |n| host_credential(n) },
 }.transform_values(&:freeze).freeze
 
 # Groups that may not be requested together, because they supply the same variable.

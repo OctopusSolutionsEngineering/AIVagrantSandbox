@@ -123,6 +123,9 @@ into the guest as root-owned files under `/etc`, refreshed on every boot.
 | `MAILTRAP_PASSWORD` | no | `/etc/mailtrap_password.env` | with `--expose-mailtrap-creds` |
 | `DOCKER_HUB_TOKEN` | no | `/etc/docker_hub_token.env` | with `--expose-dockerhub-creds` |
 | `DOCKER_HUB_USERNAME` | no | `/etc/docker_hub_username.env` | with `--expose-dockerhub-creds` |
+| `IRC_USERNAME` | no | `/etc/irc_username.env` | with `--expose-irc-creds` |
+| `IRC_PASSWORD` | no | `/etc/irc_password.env` | with `--expose-irc-creds` |
+| `IRC_SERVER` | no | `/etc/irc_server.env` | with `--expose-irc-creds` |
 | `OCTOPUS_CLI_SERVER` | no | `/etc/octopus_cli_server.env` | with `--expose-octopus-creds` |
 | `OCTOPUS_CLI_API_KEY` | no | `/etc/octopus_cli_api_key.env` | with `--expose-octopus-creds`, only if neither `OCTOPUS_API_KEY` nor `OCTOPUS_APIKEY` is forwarded |
 
@@ -140,6 +143,9 @@ export MAILTRAP_USERNAME='your-username-here'
 export MAILTRAP_PASSWORD='your-password-here'
 export DOCKER_HUB_TOKEN='your-token-here'
 export DOCKER_HUB_USERNAME='your-username-here'
+export IRC_USERNAME='your-username-here'
+export IRC_PASSWORD='your-password-here'
+export IRC_SERVER='irc.example.com'
 export OCTOPUS_CLI_SERVER='https://your-instance.octopus.app'
 export OCTOPUS_CLI_API_KEY='your-key-here' # only used without OCTOPUS_API_KEY and OCTOPUS_APIKEY
 vagrant up
@@ -164,13 +170,14 @@ no use for it, and it always does.
 
 The optional credentials are grouped by service, and neither launcher forwards a group
 unless the session asks for it: pass `--expose-octopus-creds`, `--expose-octopus-license`,
-`--expose-azure-creds`, `--expose-github-creds`, `--expose-github-package-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds` or
-`--expose-dockerhub-creds` to `claude.sh`/`claude.ps1`/`qwen.sh`/`qwen.ps1` (each can be
+`--expose-azure-creds`, `--expose-github-creds`, `--expose-github-package-creds`, `--expose-git-service-creds`, `--expose-mailtrap-creds`,
+`--expose-dockerhub-creds` or `--expose-irc-creds` to `claude.sh`/`claude.ps1`/`qwen.sh`/`qwen.ps1` (each can be
 combined with the others). A session given none of them starts with no optional
 credentials in its environment, even though the files are in the guest. The groups are
 defined by `HOST_CREDENTIAL_GROUPS` in the Vagrantfile. Note that `--expose-octopus-creds`
 only puts the keys in the environment; `--expose-octopus` is still needed for the agent to
-reach an Octopus Cloud instance.
+reach an Octopus Cloud instance. Likewise, `--expose-irc-creds` does not let the agent reach
+`IRC_SERVER`: that needs its own network option, such as `--allow-cidr` with the server's address.
 
 `OCTOPUS_CLI_API_KEY` is a fallback: `--expose-octopus-creds` forwards it, under its own name,
 only when neither `OCTOPUS_API_KEY` nor `OCTOPUS_APIKEY` is forwarded. That is decided from the
@@ -298,6 +305,7 @@ Both accept the same network options as the QWEN scripts:
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
 | `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
 | `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
+| `--expose-irc-creds` | flag | Forward `IRC_USERNAME`, `IRC_PASSWORD` and `IRC_SERVER` into the agent's environment. They are not forwarded otherwise. This does not open network access to the server |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--forward-port PORT` | integer, repeatable | Forward `PORT` on the host's loopback to the same port in the guest (a value can also be a comma-separated list), e.g. `--forward-port 64342` for the IDE's MCP server |
 | `--forward-guest-port PORT` | integer, repeatable | Forward `PORT` on the guest's loopback to the same port on the host's `127.0.0.1` (a value can also be a comma-separated list), e.g. `--forward-guest-port 8081` to reach Octopus running in the guest |
@@ -381,6 +389,7 @@ one from the host's port 8080:
 | `--expose-git-service-creds` | flag | Forward `GIT_SERVICE_TOKEN` into the agent's environment. It is not forwarded otherwise |
 | `--expose-mailtrap-creds` | flag | Forward `MAILTRAP_USERNAME` and `MAILTRAP_PASSWORD` into the agent's environment. They are not forwarded otherwise |
 | `--expose-dockerhub-creds` | flag | Forward `DOCKER_HUB_TOKEN` and `DOCKER_HUB_USERNAME` into the agent's environment. They are not forwarded otherwise |
+| `--expose-irc-creds` | flag | Forward `IRC_USERNAME`, `IRC_PASSWORD` and `IRC_SERVER` into the agent's environment. They are not forwarded otherwise. This does not open network access to the server |
 | `--expose-azurite` | flag | Forward the host's Azurite ports (10000-10002) into the guest; they are not forwarded otherwise |
 | `--expose-strata [PORT]` | flag, optional integer | Forward the host's Strata port into the guest: 8080, or `PORT` if one is given (1-65535). It is not forwarded otherwise |
 | `--expose-ollama` | flag | Forward the host's Ollama port (11434) into the guest; it is not forwarded otherwise |

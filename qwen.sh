@@ -128,6 +128,7 @@ expose_azurite=0
 #   --expose-git-service-creds  GIT_SERVICE_TOKEN
 #   --expose-mailtrap-creds     MAILTRAP_USERNAME MAILTRAP_PASSWORD
 #   --expose-dockerhub-creds    DOCKER_HUB_TOKEN DOCKER_HUB_USERNAME
+#   --expose-irc-creds          IRC_USERNAME IRC_PASSWORD IRC_SERVER
 # None of them reach the agent otherwise. ANTHROPIC_API_KEY is not affected. See
 # HOST_CREDENTIAL_GROUPS in the Vagrantfile.
 expose_creds=()
@@ -311,7 +312,7 @@ while [ $# -gt 0 ]; do
          expose_creds+=(octopus-license)
          shift
           ;;
-      --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-github-package-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds)
+      --expose-octopus-creds | --expose-azure-creds | --expose-github-creds | --expose-github-package-creds | --expose-git-service-creds | --expose-mailtrap-creds | --expose-dockerhub-creds | --expose-irc-creds)
          group=${1#--expose-}
          expose_creds+=("${group%-creds}")
          shift
@@ -389,7 +390,7 @@ while [ $# -gt 0 ]; do
          shift 2
           ;;
           *)
-         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --thinking VALUE, --disable-parallel-tool-calls, --enable-parallel-tool-calls, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-npm, --expose-maven, --expose-feedz, --expose-terraform, --expose-pypi, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-npm, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-pypi, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
+         echo "qwen.sh: unknown argument: $1 (expected --context-window-size INTEGER, --model NAME, --reasoning-effort VALUE, --thinking VALUE, --disable-parallel-tool-calls, --enable-parallel-tool-calls, --ollama-host HOST, --prompt TEXT, --append-system-prompt TEXT, --resume [SESSION], --allow-domain DOMAIN, --allow-cidr CIDR, --allow-mcp-server NAME, --forward-port PORT, --forward-guest-port PORT, --forward-remote [GUEST_PORT:]HOST:PORT, --stream, --token-usage, --capture-session, --capture-output, --expose-dockerhub, --expose-mcr, --expose-ghcr, --expose-octopus, --expose-github, --expose-go, --expose-nuget, --expose-npm, --expose-maven, --expose-feedz, --expose-terraform, --expose-pypi, --persist-expose-octopus, --persist-expose-github, --persist-expose-go, --persist-expose-nuget, --persist-expose-npm, --persist-expose-maven, --persist-expose-feedz, --persist-expose-terraform, --persist-expose-pypi, --persist-expose-dockerhub, --persist-expose-mcr, --persist-claude, --clear-persisted-exposures, --expose-octopus-creds, --expose-octopus-license, --expose-azure-creds, --expose-github-creds, --expose-github-package-creds, --expose-git-service-creds, --expose-mailtrap-creds, --expose-dockerhub-creds, --expose-irc-creds, --expose-azurite, --expose-strata [PORT], --expose-ollama, or --enable-external-access)" >&2
         exit 1
           ;;
   esac
