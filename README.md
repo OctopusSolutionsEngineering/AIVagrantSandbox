@@ -261,6 +261,21 @@ program still needs it, so keep nothing important in `/tmp`. `journalctl -u tmp-
 (as `vagrant`, with `sudo`) shows what it did. An existing box gets it on its next `vagrant up`, or
 with `vagrant provision --provision-with tmp-cleaner`.
 
+The `docker-cleaner` timer does the same for the agent's Docker, from 80% full. It removes
+build cache, then untagged images, then unused images one at a time, starting with the one
+pulled or tagged longest ago, and stops as soon as usage drops below 80%. Anything from the
+last hour is kept. An image counts as unused when no container, running or stopped, was
+created from it, so keep a container of any image you can't rebuild or pull again.
+Containers and volumes are never removed; `docker volume prune` clears unused anonymous
+volumes by hand. `journalctl -u docker-cleaner` shows what it did, and
+`vagrant provision --provision-with docker-cleaner` adds it to an existing box.
+
+Each container's log is capped at 3 files of 10 MB. This applies to containers created after
+the `agent-proxy` provisioner has set it, and the provisioner restarts Docker, stopping
+running containers, when it does. A `log-opts` entry in the agent's own
+`~/.config/docker/daemon.json` clashes with it and stops `dockerd` from starting; use
+`docker run --log-opt` to change the limit for one container.
+
 # Running Claude Code in a JetBrains IDE
 
 The `claude.sh` or `claude.ps1` script is expected to be called by the IDE when launching Claude Code.

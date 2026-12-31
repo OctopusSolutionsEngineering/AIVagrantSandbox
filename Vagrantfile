@@ -2172,9 +2172,12 @@ WRAPPER
     # among them. The mirror is passed with --registry-mirror, which means restating the
     # ExecStart that dockerd-rootless-setuptool.sh writes (it has no flags of its own); a
     # registry-mirrors entry in the agent's own daemon.json would clash with it and stop
-    # dockerd from starting. PATH is the one dockerd-rootless-setuptool.sh writes, with the
-    # busctl wrapper's directory in front. dockerd is restarted only when the drop-in
-    # changes, since that stops its containers.
+    # dockerd from starting. The --log-opt flags cap each container's log at 3 files of
+    # 10 MB, as json-file logs otherwise grow until the disk is full; log-opts in
+    # daemon.json would clash in the same way. They apply to containers created afterwards.
+    # PATH is the one dockerd-rootless-setuptool.sh writes, with the busctl wrapper's
+    # directory in front. dockerd is restarted only when the drop-in changes, since that
+    # stops its containers.
     install -d -o root -g root -m 755 /etc/systemd/user/docker.service.d
     cat > /etc/agent-proxy/docker-dropin.conf.new <<'DROPIN'
 # Written by the agent-proxy provisioner; see agent-docker-proxy.
@@ -2183,7 +2186,7 @@ Environment=HTTP_PROXY=#{AGENT_DOCKER_PROXY_URL} HTTPS_PROXY=#{AGENT_DOCKER_PROX
 Environment=NO_PROXY=localhost,127.0.0.1,::1,172.16.0.0/12
 Environment=PATH=#{AGENT_DOCKER_BIN_DIR}:/usr/bin:/sbin:/usr/sbin:/bin
 ExecStart=
-ExecStart=/usr/bin/dockerd-rootless.sh --registry-mirror=#{DOCKER_HUB_MIRROR_URL}
+ExecStart=/usr/bin/dockerd-rootless.sh --registry-mirror=#{DOCKER_HUB_MIRROR_URL} --log-opt max-size=10m --log-opt max-file=3
 DROPIN
     dropin=/etc/systemd/user/docker.service.d/agent-proxy.conf
     [ -x /usr/bin/dockerd-rootless.sh ] || echo "agent-proxy: WARNING: /usr/bin/dockerd-rootless.sh is missing," \
@@ -3073,6 +3076,135 @@ UNIT
     systemctl daemon-reload
     systemctl enable tmp-cleaner.timer
     systemctl restart tmp-cleaner.timer
+  SHELL
+
+  # Removes Docker's build cache and unused images when the disk is filling up.
+  # Docker never removes images by itself. The threshold is lower than
+  # tmp-cleaner's, so that things that can be rebuilt or pulled again go before files in
+  # /tmp do. Containers, the images they use (stopped ones included) and volumes are never
+  # touched, as those can hold data that exists nowhere else.
+  #
+  # Unused images go one at a time, the longest ago pulled or tagged first. Docker's own
+  # `until` filter is no use for that: it goes by when an image was built, so one pulled a
+  # minute ago can count as years old.
+  #
+  # The service runs as the agent, whose socket it is, but outside any agent session. So it
+  # calls the API with curl rather than the docker CLI, which would run plugins from the
+  # agent's ~/.docker, and it has no view of /home and no network.
+  config.vm.provision "docker-cleaner",
+    type: "shell",
+    run: "always",
+    upload_path: "/home/vagrant/vagrant-shell",
+    inline: <<-SHELL
+#!/bin/bash
+    set -euo pipefail
+
+    cat > /usr/local/sbin/docker-cleaner <<'SCRIPT'
+#!/bin/bash
+# Written by the docker-cleaner provisioner; run by docker-cleaner.timer.
+set -euo pipefail
+
+# Percentage of the root filesystem's space, or of its inodes, at which cleaning starts.
+threshold=80
+# Images pulled or tagged within this many seconds are kept.
+min_age=3600
+socket=#{AGENT_RUNTIME_DIR}/docker.sock
+
+usage() {
+  df --output=pcent,ipcent / | awk 'NR == 2 { s = $1 + 0; i = $2 + 0; print (s > i ? s : i) }'
+}
+
+# api METHOD PATH [CURL OPTION...]
+api() {
+  local method=$1 path=$2
+  shift 2
+  curl -q -fsS --max-time 600 --unix-socket "$socket" -X "$method" "$@" "http://localhost$path"
+}
+
+# Reports what a step did, and ends the run once usage is below the threshold.
+check() {
+  now=$(usage)
+  echo "$1: usage was $before%, now $now%"
+  [ "$now" -ge "$threshold" ] || exit 0
+}
+
+before=$(usage)
+[ "$before" -ge "$threshold" ] || exit 0
+[ -S "$socket" ] || { echo "usage is $before%, but Docker is not running" >&2; exit 0; }
+
+for age in 24h 1h; do
+  api POST "/build/prune?all=true" -G --data-urlencode "filters={\\"until\\":[\\"$age\\"]}" > /dev/null \
+    || echo "could not prune the build cache" >&2
+  check "removed build cache unused for $age"
+done
+
+api POST /images/prune -G --data-urlencode 'filters={"dangling":["true"],"until":["1h"]}' > /dev/null \
+  || echo "could not prune untagged images" >&2
+check "removed untagged images"
+
+# Image IDs that a container, running or stopped, was created from.
+used=$(api GET "/containers/json?all=true" | jq -r '.[].ImageID')
+cutoff=$(( $(date +%s) - min_age ))
+
+# One "TIME NAME" line for each tag of each unused image, or for its ID if it has no tag.
+candidates=$(
+  for id in $(api GET /images/json | jq -r '.[].Id'); do
+    grep -qxF -- "$id" <<< "$used" && continue
+    api GET "/images/$id/json" | jq -r --argjson cutoff "$cutoff" '
+      (.Metadata.LastTagTime // "" | sub("[.][0-9]+"; "") | fromdateiso8601? // 0) as $tagged
+      | select($tagged > 0 and $tagged < $cutoff)
+      | (if (.RepoTags // []) == [] then [.Id] else .RepoTags end)[]
+      | "\\($tagged) \\(.)"' || true
+  done | sort -n
+)
+
+while read -r _ name; do
+  [ -n "$name" ] || continue
+  # Without force=true, Docker refuses to remove an image that a container uses.
+  if api DELETE "/images/$name" > /dev/null; then
+    check "removed unused image $name"
+  else
+    echo "could not remove image $name" >&2
+  fi
+done <<< "$candidates"
+
+echo "usage is still $(usage)% after cleaning up Docker; something else is filling the disk" >&2
+SCRIPT
+    chown root:root /usr/local/sbin/docker-cleaner
+    chmod 755 /usr/local/sbin/docker-cleaner
+
+    # Not ProtectHome=yes, which would hide /run/user, and Docker's socket with it.
+    cat > /etc/systemd/system/docker-cleaner.service <<'UNIT'
+[Unit]
+Description=Remove Docker build cache and unused images when the disk is getting full
+
+[Service]
+Type=oneshot
+User=#{AGENT_USER}
+ExecStart=/usr/local/sbin/docker-cleaner
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+InaccessiblePaths=/home
+PrivateNetwork=yes
+UNIT
+
+    cat > /etc/systemd/system/docker-cleaner.timer <<'UNIT'
+[Unit]
+Description=Check every five minutes whether Docker needs cleaning up
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+    chmod 644 /etc/systemd/system/docker-cleaner.service /etc/systemd/system/docker-cleaner.timer
+    systemctl daemon-reload
+    systemctl enable docker-cleaner.timer
+    systemctl restart docker-cleaner.timer
   SHELL
 
   # The agent's own settings and briefing files are root:root 0444, but they sit in
