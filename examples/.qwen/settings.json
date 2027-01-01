@@ -2,6 +2,7 @@
   "context": {
     "autoCompactThreshold": 0.85
   },
+  "autoMemory": false,
   "security": {
     "auth": {
       "selectedType": "openai",
