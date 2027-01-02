@@ -1417,6 +1417,20 @@ PROFILE
     curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | sudo -u claude bash \
       || echo "WARNING: Qwen Code installation failed; continuing without it" >&2
 
+    # The same dotnet-test plugin that Claude Code gets above, which Qwen converts to one
+    # of its own extensions in ~/.qwen/extensions. Installing an extension that is already
+    # there is an error, so a rerun updates it instead. Optional, like Qwen itself.
+    if [ -x #{AGENT_HOME}/.local/bin/qwen ]; then
+      if [ -d #{AGENT_HOME}/.qwen/extensions/dotnet-test ]; then
+        qwen_extension_args="update dotnet-test"
+      else
+        qwen_extension_args="install dotnet/skills:dotnet-test --consent"
+      fi
+      ( cd #{AGENT_HOME} &&
+        sudo -u #{AGENT_USER} -H bash -lc "#{AGENT_HOME}/.local/bin/qwen extensions $qwen_extension_args" </dev/null ) \
+        || echo "WARNING: dotnet-test extension for Qwen Code was not installed or updated; continuing without the change" >&2
+    fi
+
     # Chromium, from Playwright rather than apt: on Ubuntu 24.04 the chromium-browser
     # package only installs the snap, and snap confinement gets in the way of files on the
     # NFS-synced tree. Playwright publishes builds for amd64 and arm64, and they are the
